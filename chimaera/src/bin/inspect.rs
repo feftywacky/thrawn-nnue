@@ -1,7 +1,11 @@
 //! Dataset tooling for viriformat files.
 //!
-//!   inspect stats <file.vf>...       games, positions, results, score spread;
-//!                                    replays every move and checks it is legal
+//!   inspect stats <file.vf>...       games, positions, results, score spread,
+//!                                    repeated positions; replays every move and
+//!                                    checks it is legal
+//!   inspect dedup <out.vf> <file.vf>...   copies every distinct game once (a
+//!                                    game repeats another if it has the same
+//!                                    start position and the same moves)
 //!   inspect fit-scale <file.vf>...   sigmoid scale K that best maps score to result
 //!   inspect dump <file.vf> <n>       first n kept positions as "FEN | score | result"
 //!   inspect features                 FENs on stdin -> feature indices, for
@@ -64,6 +68,14 @@ fn stats(paths: &[String]) {
     let mut score_hist = [0u64; 11];
     let mut sum_abs = 0f64;
     let mut longest = 0usize;
+    // Repeated positions, counted on the one in eight whose key ends in three
+    // zero bits: a position is either always in that sample or never, so the
+    // repeated fraction of the sample is the repeated fraction of the data.
+    // [0] is every kept position, [1] those with at most LATE_PIECES pieces,
+    // which distinct games should hardly ever share.
+    const LATE_PIECES: usize = 24;
+    let mut sampled = [0u64; 2];
+    let mut seen = [std::collections::HashSet::<u64>::new(), std::collections::HashSet::new()];
 
     for_each_game(paths, |game| {
         games += 1;
@@ -87,6 +99,14 @@ fn stats(paths: &[String]) {
                 let abs = f64::from(score).abs();
                 sum_abs += abs;
                 score_hist[((abs / 100.0) as usize).min(10)] += 1;
+
+                let key = board.zobrist_key();
+                if key & 7 == 0 {
+                    for class in 0..(if pieces <= LATE_PIECES { 2 } else { 1 }) {
+                        sampled[class] += 1;
+                        seen[class].insert(key);
+                    }
+                }
             }
             board.make_move_simple(*mv);
         }
@@ -105,6 +125,13 @@ fn stats(paths: &[String]) {
         100.0 * results[0] as f64 / total
     );
     println!("mean |score|     {:.0} cp (kept positions)", sum_abs / kept.max(1) as f64);
+    let repeated =
+        |class: usize| 100.0 * (sampled[class] - seen[class].len() as u64) as f64 / sampled[class].max(1) as f64;
+    println!("repeated         {:.1}% of kept positions occur earlier in the data", repeated(0));
+    println!(
+        "repeated late    {:.1}% of those with at most {LATE_PIECES} pieces (games played twice show up here)",
+        repeated(1)
+    );
     println!("|score| bins of 100cp, last is 1000+:");
     println!("  {:?}", score_hist);
     println!("kept positions per output bucket:");
@@ -159,6 +186,35 @@ fn fit_scale(paths: &[String]) {
     for probe in [200.0, 300.0, 400.0, 500.0, 600.0, 800.0] {
         println!("  K = {probe:<6} mse {:.5}", mse(probe));
     }
+}
+
+fn dedup(out: &str, paths: &[String]) {
+    use std::hash::{Hash, Hasher};
+
+    let file = File::create(out).unwrap_or_else(|e| panic!("cannot create {out}: {e}"));
+    let mut writer = std::io::BufWriter::with_capacity(1 << 20, file);
+    let mut seen = std::collections::HashSet::<u64>::new();
+    let (mut games, mut written, mut positions) = (0u64, 0u64, 0u64);
+
+    for_each_game(paths, |game| {
+        games += 1;
+        let (board, _, _, _) = game.initial_position.unpack();
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        board.zobrist_key().hash(&mut hasher);
+        for (mv, _) in &game.moves {
+            mv.inner().hash(&mut hasher);
+        }
+        if seen.insert(hasher.finish()) {
+            game.serialise_into(&mut writer).expect("write");
+            written += 1;
+            positions += game.len() as u64;
+        }
+    });
+
+    println!(
+        "games {games}, distinct {written} ({:.1}%), positions written {positions}",
+        100.0 * written as f64 / games.max(1) as f64
+    );
 }
 
 fn dump(path: &str, count: usize) {
@@ -339,6 +395,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("stats") if args.len() > 1 => stats(&args[1..]),
+        Some("dedup") if args.len() > 2 => dedup(&args[1], &args[2..]),
         Some("fit-scale") if args.len() > 1 => fit_scale(&args[1..]),
         Some("dump") if args.len() == 3 => dump(&args[1], args[2].parse().expect("count")),
         Some("features") => features(),
@@ -348,7 +405,8 @@ fn main() {
         Some("loss") if args.len() > 3 => loss(&args[1], args[2].parse().expect("wdl"), &args[3..]),
         _ => {
             eprintln!(
-                "usage: inspect stats <file.vf>... | fit-scale <file.vf>... | dump <file.vf> <n> | features < fens \
+                "usage: inspect stats <file.vf>... | dedup <out.vf> <file.vf>... | fit-scale <file.vf>... \
+                 | dump <file.vf> <n> | features < fens \
                  | eval <net.nnue> [< fens] | eval-raw <raw.bin> <scale> [< fens] \
                  | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>..."
             );

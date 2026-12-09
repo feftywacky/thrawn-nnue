@@ -29,7 +29,7 @@ cd thrawn-nnue/chimaera
 python3 scripts/pgn_to_games.py prep/ ~/games/*.pgn          # writes prep/games.txt, prep/book.epd
 
 # 1. Data. --rev and --net must be a matching pair (see below).
-colab/datagen.sh --engine ~/Code/Thrawn --rev 88cde4d --net ~/Code/Thrawn/nn/thrawn-nn-2.nnue \
+colab/datagen.sh --engine ~/Code/Thrawn --rev datagen-gen0 --net ~/Code/Thrawn/nn/thrawn-nn-2.nnue \
     --out data/gen0 --tag gen0 --hours 6 --games prep/games.txt --book prep/book.epd
 
 # 2. Network.
@@ -56,30 +56,42 @@ colab/train.sh --data data/gen0 --name e12 --out nets/sweep \
 
 Which engine revision generates the data:
 
-- **Generation 0** has no Chimaera network yet, so it uses the last revision
-  with the previous evaluation, `88cde4d` on the `selfplay-nnue` branch (datagen
-  added, old NNUE untouched), with `thrawn-nn-2.nnue`.
+- **Generation 0** has no Chimaera network yet, so it uses the previous
+  evaluation: the `datagen-gen0` branch (`88cde4d`, datagen added and the old
+  NNUE untouched, plus the seeding fix below), with `thrawn-nn-2.nnue`.
 - **Later generations** use the current revision with the network the previous
   generation produced. Give each generation its own `--tag` and `--out`.
 
-`datagen.sh` can be run again at any time to add to a dataset: seeds come from
-the clock, so chunks never repeat, and file names carry the tag, worker and
-chunk number.
+`datagen.sh` can be run again at any time to add to a dataset: the base seed
+comes from the clock, every chunk gets its own seed, and file names carry the
+tag, worker and chunk number.
+
+**Check for repeated games.** The first generation-0 run played the same 1,569
+games fourteen times over: the engine's generator turned neighbouring seeds
+into the same stream one draw apart, and the workers number their seeds
+consecutively (fixed in the engine, `datagen-gen0` and later). Nothing in the
+logs showed it. `inspect stats` now prints how many positions repeat earlier
+ones, `train.sh` refuses data where more than a tenth of the late positions do,
+and `inspect dedup out.vf in.vf...` keeps one copy of each game. A held-out
+file that shares games with the training files measures memory, not
+generalisation, so look at the `repeated` lines before trusting a loss.
 
 ## What to expect on the free tier
 
 Measured in December 2026:
 
-- **CPU VM**: 2 vCPUs (AMD EPYC 7B12, AVX2, no AVX-512). The engine searches
-  about 270 thousand nodes per second per worker there, a sixth of an Apple M3
-  core. A position costs roughly twice its soft node limit, so:
+- **CPU VM**: 2 vCPUs (AMD EPYC 7B12, AVX2, no AVX-512). VMs differ by a
+  factor of two: the engine searched 270 thousand nodes per second per worker
+  on one and 540 thousand on another. A position costs roughly twice its soft
+  node limit, so:
 
   | `--nodes` | positions per second (both workers) | per hour |
   |---|---|---|
-  | 5000 | 50 | 180 thousand |
-  | 2000 | about 125 | about 450 thousand |
+  | 5000 | 50 (slower VM) | 180 thousand |
+  | 2000 | 120 to 250 | 0.45 to 0.9 million |
 
-- **Two CPU sessions and one GPU session** could run at the same time.
+- **One CPU session and one GPU session** run side by side. A second CPU
+  session starts but is reclaimed within twenty minutes.
 - **GPU VM**: a T4 trains this network at 830 thousand positions per second, so
   twelve passes over 100 million positions is under half an hour. Building the
   trainer (Rust toolchain, bullet with CUDA) takes about five minutes.

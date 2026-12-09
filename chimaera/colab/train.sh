@@ -16,6 +16,8 @@
 # --holdout-list FILE names the held-out files instead (one per line), which
 # keeps the number comparable while a dataset grows. --subsample K trains on
 # every K'th remaining file only, for measuring what more data buys.
+# The run stops if more than a tenth of the late positions repeat earlier ones
+# (the same games generated twice; see `inspect dedup`) unless --allow-repeats.
 #
 # --scale defaults to the value fitted to the data (inspect fit-scale).
 # A run makes --epochs passes (default 12) over the positions the filter keeps.
@@ -33,13 +35,14 @@ source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 DATA="" NAME="thrawn-nn-3" OUT="" SCALE=""
 EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20 WIDTH=768
-HOLDOUT_LIST="" SUBSAMPLE=1
+HOLDOUT_LIST="" SUBSAMPLE=1 ALLOW_REPEATS=0
 VARIANTS=()
 
 usage() {
-    sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
-    echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--width 512|768|1024]"
+    echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--allow-repeats]"
+    echo "         [--width 512|768|1024]"
     echo "         [--variant NAME:OPTIONS]... [--gpu T4] [--session NAME]"
     echo "         [-- trainer options]"
     exit 2
@@ -55,6 +58,7 @@ while [ $# -gt 0 ]; do
         --holdout) HOLDOUT=$2 ;;
         --holdout-list) HOLDOUT_LIST=$2 ;;
         --subsample) SUBSAMPLE=$2 ;;
+        --allow-repeats) ALLOW_REPEATS=1; shift; continue ;;
         --width) WIDTH=$2 ;;
         --variant) VARIANTS+=("$2") ;;
         --gpu) GPU=$2 ;;
@@ -133,6 +137,15 @@ if [ -z "$SCALE" ]; then
     SCALE=$(awk '$1 == "SCALE" { printf "%.0f", $2 }' "$STAGE/fit.txt")
 fi
 KEPT=$(awk '$1 == "KEPT" { print $2 }' "$STAGE/fit.txt")
+
+# Games played more than once inflate the dataset and, when one copy lands in
+# the held-out files, turn the held-out loss into a training loss.
+REPEATED=$(awk '$1 == "repeated" && $2 == "late" { sub("%", "", $3); print $3 }' "$STAGE/fit.txt")
+if [ -n "$REPEATED" ] && awk -v r="$REPEATED" 'BEGIN { exit !(r > 10) }'; then
+    echo "$REPEATED% of the late positions repeat earlier ones: the data holds the same games more than once." >&2
+    echo "Remove them with 'inspect dedup', or pass --allow-repeats." >&2
+    [ "$ALLOW_REPEATS" -eq 1 ] || exit 1
+fi
 BASE_ARGS="--scale $SCALE --positions $KEPT --epochs $EPOCHS $EXTRA"
 
 # train_one <name> <trainer options>: trains, scores and downloads one network.
