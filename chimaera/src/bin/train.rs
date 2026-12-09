@@ -56,6 +56,8 @@ struct Config {
     buffer_mb: usize,
     save_rate: usize,
     seed: u64,
+    /// Blocks to train without, comma separated: "tension", "gate".
+    ablate: String,
 }
 
 impl Config {
@@ -97,6 +99,7 @@ impl Config {
             buffer_mb: take(&mut map, "buffer-mb", 1024),
             save_rate: take(&mut map, "save-rate", 10),
             seed: take(&mut map, "seed", 20261208),
+            ablate: take(&mut map, "ablate", String::new()),
         };
         let epochs: Option<f64> = map.remove("epochs").map(|v| v.parse().unwrap_or_else(|_| usage("bad --epochs")));
         let positions: Option<f64> =
@@ -118,6 +121,9 @@ impl Config {
         if !(0.0..=1.0).contains(&config.wdl) {
             usage("--wdl must be in [0, 1]");
         }
+        if config.ablate.split(',').any(|block| !["", "tension", "gate"].contains(&block)) {
+            usage("--ablate takes 'tension', 'gate' or both, comma separated");
+        }
         config
     }
 }
@@ -128,7 +134,7 @@ fn usage(error: &str) -> ! {
         "usage: train --data a.vf[,b.vf...] [--out DIR] [--name NAME] [--resume CHECKPOINT] [--scale CP] [--wdl L] \
          [--superbatches N] [--batches N | --epochs E --positions N] [--batch-size N] [--lr X] [--final-lr X] \
          [--warmup-batches N] \
-         [--l1-reg X] [--threads N] [--buffer-mb N] [--save-rate N] [--seed N]"
+         [--l1-reg X] [--threads N] [--buffer-mb N] [--save-rate N] [--seed N] [--ablate tension,gate]"
     );
     exit(2)
 }
@@ -319,6 +325,20 @@ fn main() {
         "pk2w",
         AdamWParams { max_weight: pk2_range, min_weight: -pk2_range, ..Default::default() },
     );
+
+    // An ablated block has its output weights pinned at zero: it contributes
+    // nothing, and the saved network keeps the usual layout.
+    let pinned = AdamWParams { max_weight: 0.0, min_weight: 0.0, ..Default::default() };
+    for block in config.ablate.split(',') {
+        match block {
+            "tension" => optimiser.set_params_for_weight("tenw", pinned),
+            "gate" => {
+                optimiser.set_params_for_weight("pk2w", pinned);
+                optimiser.set_params_for_weight("pk2b", pinned);
+            }
+            _ => {}
+        }
+    }
 
     if let Some(path) = &config.resume {
         optimiser.load_weights_from_file(&format!("{path}/optimiser_state/weights.bin")).unwrap();
