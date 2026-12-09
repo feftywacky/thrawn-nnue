@@ -118,12 +118,17 @@ done < "$STAGE/train.list"
 for list in "$STAGE"/part-*.list; do
     tar -cf "${list%.list}.tar" -C "$DATA" -T "$list"
 done
-HELD=$(wc -l < "$STAGE/holdout.list" | tr -d ' ')
+# Held-out walk and tree files (static evaluations of positions off the games)
+# are kept out of training like any other but stay here: the loss reported for
+# a network is its loss on game positions.
+if [ -s "$STAGE/holdout.list" ]; then cp "$STAGE/holdout.list" "$OUT/$NAME.holdout.txt"; fi
+grep -v -E '\.(walk|tree)\.vf$' "$STAGE/holdout.list" > "$STAGE/holdout-games.list" || true
+HELD=$(wc -l < "$STAGE/holdout-games.list" | tr -d ' ')
 if [ "$HELD" -gt 0 ]; then
-    tar -cf "$STAGE/holdout.tar" -C "$DATA" -T "$STAGE/holdout.list"
-    cp "$STAGE/holdout.list" "$OUT/$NAME.holdout.txt"
+    tar -cf "$STAGE/holdout.tar" -C "$DATA" -T "$STAGE/holdout-games.list"
 fi
-echo "training on $(wc -l < "$STAGE/train.list" | tr -d ' ') files in $(( PART + 1 )) uploads, holding out $HELD"
+echo "training on $(wc -l < "$STAGE/train.list" | tr -d ' ') files in $(( PART + 1 )) uploads," \
+    "holding out $(wc -l < "$STAGE/holdout.list" | tr -d ' ') ($HELD scored on the VM)"
 
 job() {  # job <action> <seconds without output allowed> [extra --env ...]
     local action=$1 quiet=$2
