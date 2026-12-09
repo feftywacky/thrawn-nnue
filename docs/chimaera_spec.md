@@ -294,7 +294,27 @@ shares the parent's accumulator buffers outright.
 4096 entries per search thread, keyed on the exact pawn bitboards, the
 perspective, the mirror flag and the two king zones. A hit costs a hash and a
 compare. A miss runs the encoder: 18 row adds of 64, then a 64 × 384 int8
-layer, about 0.2 µs. Entries are never matched on a hash alone.
+layer. Entries are never matched on a hash alone.
+
+The slot comes from a full-avalanche mix of both pawn bitboards and the
+context. (A plain multiplicative hash indexed by its low bits ignores half the
+board, and missed twice as often.) Both perspectives' entries are prefetched
+before the accumulators are updated. Measured in a real search on AVX2, about
+20% of lookups still miss, at roughly 0.7 µs each on a shared 2.25 GHz core:
+the cache starts cold with every search, and a search visits far more pawn
+structures than a tree walk around one position does (2% misses there).
+
+### Optional blocks, selectable width
+
+The loader notes whether the tension rows and the encoder's output layer are
+all zero. A network without a tension block gets no tension computed for it,
+and one without an encoder never touches the encoder cache. The trainer
+produces such networks with `--ablate tension`, `--ablate gate` or both; the
+file layout does not change.
+
+The accumulator width is fixed when the engine is built
+(`make NNUE_WIDTH=512`, default 768; the trainer has `--features w512` and
+`w1024`). The header carries the width and a mismatched file is refused.
 
 ### Vector code
 
@@ -354,19 +374,62 @@ included) and requires, at every node, identical accumulators and identical
 values at every layer against a from-scratch scalar evaluation. `nnuefen <fen>`
 and `nnueverify [depth]` do the same from the UCI prompt.
 
-Results on the development machine (Apple M3), with a network trained for a few
-seconds only so the values exercise the arithmetic but mean nothing as chess:
+Results so far:
 
 - Step 3 is byte-identical on 110,198 positions (3 to 32 men, sampled from
-  4,962 Thrawn games) for NEON; identical on a 22,039-position subset for AVX2
-  (under Rosetta), for NEON without the dot-product extension, and for the
-  scalar build. The AVX-512 path compiles (Clang and GCC, with and without VNNI)
-  but has not been executed: run steps 3 and 4 on AVX-512 hardware before
-  shipping that binary.
-- Step 4 reports 0 failures over 275 root positions (about half a million
-  nodes).
-- Step 5, same tree walk, every node evaluated: 404 ns per evaluation, against
-  460 ns for the previous 1024-wide HalfKAv2_hm network on the same walk.
+  4,962 Thrawn games) for NEON with an untrained network, and on a
+  22,039-position subset with trained networks for NEON (Clang, Apple M3) and
+  natively for AVX2 (GCC 13, AMD EPYC), for full and ablated networks at 768
+  and for a 512-wide network. NEON without the dot-product extension and the
+  scalar build were checked on the subset with the untrained network. The
+  AVX-512 path compiles (Clang and GCC, with and without VNNI) but has not
+  been executed: run steps 3 and 4 on AVX-512 hardware before shipping that
+  binary.
+- Step 4 reports 0 failures over 275 root positions in every one of those
+  configurations.
+
+## Measured cost and value
+
+December 2026, on generation-0 data (Thrawn self-play at 2000 nodes plus
+rescored CCRL games, labelled by the previous network).
+
+**Speed in a real search.** `bench`, one thread, AMD EPYC 7B12 (AVX2), every
+engine on the same machine; evaluation time measured with one timer around
+`nnue_evaluate`. Networks trained on 1.09 million positions.
+
+| engine and network | nodes per second | relative evaluation cost |
+|---|---|---|
+| previous engine, 1024-wide HalfKAv2_hm | 497k | 1.00 |
+| Chimaera 768, piece-square block only | 593k | 0.71 |
+| Chimaera 768, no encoder | 512k | 0.91 |
+| Chimaera 768, no tension | 487k | 1.00 |
+| Chimaera 768, complete | 445k | 1.16 |
+| Chimaera 512, complete | 490k | 1.00 |
+
+The tree walk of step 5 flatters the complete network: every node is
+evaluated one move after its parent and the encoder cache stays warm. A search
+skips nodes, starts each iteration cold, and wanders across pawn structures.
+
+**What each block buys.** Loss on held-out games, 768 wide, same data and
+schedule (batch 1024, 60 epochs):
+
+| network | held-out loss | |
+|---|---|---|
+| complete | 0.00227 | |
+| no tension | 0.00233 | +2.6% |
+| no encoder | 0.00232 | +2.2% |
+| piece-square block only | 0.00237 | +4.4% |
+
+For scale: halving the batch size at the same number of steps took the
+complete network from 0.00217 to 0.00198, and going from 512 to 768 wide was
+worth about 10%.
+
+On this evidence the two new blocks are real but small improvements that cost
+more evaluation time than they return: tension about 14% of it for 2.6%,
+the encoder about 21% for 2.2%. Three cautions before reading that as final.
+The data is tiny, a million positions. The loss is measured on quiet positions
+only (the training filter drops positions whose best move is a capture), which
+is where tension has least to say. And loss is not Elo: only games decide.
 
 ## Training
 
@@ -377,9 +440,13 @@ cargo build --release --features cuda        # or metal
 # K: the sigmoid scale that best maps the data's scores to its game results.
 ./target/release/inspect fit-scale data/*.vf
 
+# N: positions the filter keeps, from `inspect stats`.
 ./target/release/train --data a.vf,b.vf --name thrawn-nn-3 --scale <K> \
-    --superbatches 40 --wdl 0.3
+    --epochs 60 --positions <N> --batch-size 512
 ```
+
+`chimaera/colab/train.sh` does all of this on a Colab GPU, holds some files
+out, and reports each network's loss on them.
 
 - **Data** is viriformat, written by `thrawn datagen` (self-play and rescoring
   of existing games). The loader keeps positions from ply 16 on that are not in
@@ -390,6 +457,12 @@ cargo build --release --features cuda        # or metal
 - **Optimiser**: AdamW, linear warmup then cosine decay.
 - The tension block starts at zero, so training begins as a plain piece-square
   network and learns tension as a correction.
+- **Schedule.** With little data the number of gradient steps matters more than
+  anything else tried. On 1.09 million positions the held-out loss fell from
+  0.0041 (batch 16384, 12 epochs, 800 steps) to 0.0020 (batch 512, 60 epochs,
+  128 thousand steps) and was still falling; at equal steps the smaller batch
+  was better. Re-check this on every larger dataset: the best batch size and
+  epoch count will move up with it.
 
 `train` writes `<out>/<name>.nnue`, ready to embed:
 
