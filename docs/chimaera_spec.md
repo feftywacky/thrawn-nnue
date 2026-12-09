@@ -400,14 +400,12 @@ Results so far:
 December 2026, on generation-0 data (Thrawn self-play at 2000 nodes plus
 rescored CCRL games, labelled by the previous network).
 
-A warning that applies to every loss below. The first self-play run repeated
-its games (a seeding bug, since fixed): the 1.09 million training positions
-held about 0.6 million distinct ones, with 1,569 self-play games present
-fourteen times each. The losses are therefore measured on the one part of the
-hold-out that shares no game with the training files: 17,804 positions from
-200 rescored CCRL games, all of them draws. That is a small and unrepresentative
-sample. The rankings below held on it and on the contaminated hold-out alike,
-but treat the sizes of the differences as rough.
+A warning about the losses. The first self-play run repeated its games (a
+seeding bug, since fixed) and its hold-out files were copies of training
+games, so everything measured on that hold-out has been thrown away. The
+numbers below use a hold-out that shares no game with the training data: four
+files of rescored CCRL games (wins, losses and draws) and two chunks of fresh
+self-play, 133,212 positions.
 
 **Speed in a real search.** `bench`, one thread, AMD EPYC 7B12 (AVX2), every
 engine on the same machine; evaluation time measured with one timer around
@@ -426,33 +424,31 @@ The tree walk of step 5 flatters the complete network: every node is
 evaluated one move after its parent and the encoder cache stays warm. A search
 skips nodes, starts each iteration cold, and wanders across pawn structures.
 
-**What each block buys.** Loss on held-out games, 768 wide, same data and
-schedule (batch 1024, 60 epochs):
+**How good the networks are.** Squared error against the search score on that
+hold-out, at the scale the networks were trained with (K = 162):
 
-| network | held-out loss | |
+| evaluation | trained on | error |
 |---|---|---|
-| complete | 0.00845 | |
-| no tension | 0.00868 | +2.7% |
-| no encoder | 0.00865 | +2.4% |
-| piece-square block only | 0.00885 | +4.7% |
+| always 0.5 | | 0.0815 |
+| Chimaera 768, complete | 0.57 million positions, about 6,500 games | 0.0370 |
+| Chimaera 768, piece-square block only | the same | 0.0371 |
+| previous network, static evaluation | far more | 0.0077 |
 
-For scale: halving the batch size at the same number of steps took the
-complete network from 0.00807 to 0.00739, and going from 512 to 768 wide was
-worth about 11%.
+With that little data the network has learned less than half of what there is
+to learn. On unseen self-play it gets the sign of the evaluation wrong for a
+quarter of the positions scored between 50 and 400 cp, and its output grows
+only 0.28 cp for every cp of score. Twenty, sixty and 150 passes over the data
+give a loss of 0.0427, 0.0421 and 0.0454: the schedule is not the limit, the
+number of games is.
 
-On this evidence the two new blocks are real but small improvements that cost
-more evaluation time than they return: tension about 14% of it for 2.7%,
-the encoder about 21% for 2.4%. Three cautions before reading that as final.
-The data is tiny, 0.6 million distinct positions. The loss is measured on quiet
-positions only (the training filter drops positions whose best move is a
-capture), which is where tension has least to say. And loss is not Elo: only
-games decide.
-
-**Against the previous network.** On the same 17,804 positions the previous
-network's static evaluation is 40 cp away from the search score on average;
-the best Chimaera network trained so far is 53 cp away. With this little data
-the new network has not caught up with the one that labelled its data, and it
-should not be expected to: the previous network was trained on far more.
+**What each block buys** is therefore not known yet. With and without the
+tension block and the encoder the error is the same to three digits, which
+says only that neither can be measured on 6,500 games. The cost side is in the
+table above: tension takes about 14% of the evaluation time and the encoder
+about 21%. Train both variants again when the data is a hundred times larger,
+and let games, not loss, decide: the loss is measured on quiet positions only
+(the training filter drops positions whose best move is a capture), which is
+where tension has least to say.
 
 ## Training
 
@@ -480,12 +476,10 @@ out, and reports each network's loss on them.
 - **Optimiser**: AdamW, linear warmup then cosine decay.
 - The tension block starts at zero, so training begins as a plain piece-square
   network and learns tension as a correction.
-- **Schedule.** With little data the number of gradient steps matters more than
-  anything else tried. On the first dataset the held-out loss fell from 0.0148
-  (batch 16384, 12 epochs, 800 steps) to 0.0074 (batch 512, 60 epochs, 128
-  thousand steps) and was still falling; at equal steps the smaller batch was
-  better. Re-check this on every larger dataset: the best batch size and epoch
-  count will move up with it.
+- **Schedule.** Not settled. On 0.57 million positions 20 to 60 passes at
+  batch 512 were equally good and 150 were worse; a larger dataset will want a
+  larger batch and fewer passes. Compare a few settings on the hold-out every
+  time the dataset grows by a large factor.
 - **Repeated games.** Look at the `repeated` lines of `inspect stats` before
   training, and keep whole games, not positions, out of the hold-out. See
   `chimaera/colab/README.md`.
