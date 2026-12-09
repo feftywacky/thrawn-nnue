@@ -41,7 +41,13 @@
 # NAME.partial.nnue: a GPU session that is taken away mid-run still leaves a
 # network. The file is removed when the finished network has arrived.
 #
-# The VM is released when the script exits, however it exits.
+# --gpu-wait MINUTES keeps asking for the GPU, every five minutes, when Colab
+# refuses it. The free tier refuses once an account has used its share and
+# does not say when it will give again. The data is packed first, so training
+# starts the moment a GPU is granted. Exit status 75: none came in that time.
+#
+# The VM is released, and the packed data removed, when the script exits,
+# however it exits.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -49,15 +55,15 @@ source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 DATA="" NAME="thrawn-nn-3" OUT="" SCALE=""
 EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20 WIDTH=768
-HOLDOUT_LIST="" SUBSAMPLE=1 ALLOW_REPEATS=0
+HOLDOUT_LIST="" SUBSAMPLE=1 ALLOW_REPEATS=0 GPU_WAIT=0
 VARIANTS=()
 
 usage() {
-    sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
     echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--allow-repeats]"
     echo "         [--width 512|768|1024]"
-    echo "         [--variant NAME:OPTIONS]... [--gpu T4] [--session NAME]"
+    echo "         [--variant NAME:OPTIONS]... [--gpu T4] [--gpu-wait MINUTES] [--session NAME]"
     echo "         [-- trainer options]"
     exit 2
 }
@@ -76,6 +82,7 @@ while [ $# -gt 0 ]; do
         --width) WIDTH=$2 ;;
         --variant) VARIANTS+=("$2") ;;
         --gpu) GPU=$2 ;;
+        --gpu-wait) GPU_WAIT=$2 ;;
         --session) SESSION=$2 ;;
         --) shift; EXTRA="$*"; break ;;
         *) usage ;;
@@ -87,6 +94,8 @@ ls "$DATA"/*.vf > /dev/null 2>&1 || { echo "no .vf files in $DATA" >&2; exit 2; 
 
 mkdir -p "$OUT"
 STAGE=$(mktemp -d)
+# The packed data goes with the script: a run leaves nothing in the temporary folder.
+trap 'rm -rf "$STAGE"' EXIT
 git -C "$REPO" archive --format=tar.gz --prefix=chimaera/ -o "$STAGE/chimaera-src.tar.gz" HEAD:chimaera
 
 # Split the files into a training list and a held-out list. File names are
@@ -187,8 +196,20 @@ job() {  # job <action> <seconds without output allowed> [extra --env ...]
         -f "$HERE/train_job.py"
 }
 
-colab_call 600 new -s "$SESSION" --gpu "$GPU"
-trap 'colab_call 120 stop -s "$SESSION" || true' EXIT
+WAIT_UNTIL=$(( $(date +%s) + GPU_WAIT * 60 ))
+until colab_call 600 new -s "$SESSION" --gpu "$GPU"; do
+    # A request that timed out here may still have been granted there.
+    if colab_call 120 sessions 2> /dev/null | grep -q -F "[$SESSION]"; then
+        colab_call 120 stop -s "$SESSION" || true
+    fi
+    if [ "$(date +%s)" -ge "$WAIT_UNTIL" ]; then
+        echo "no $GPU session" >&2
+        exit 75
+    fi
+    echo "no $GPU at $(date +%H:%M); asking again in five minutes"
+    sleep 300
+done
+trap 'colab_call 120 stop -s "$SESSION" || true; rm -rf "$STAGE"' EXIT
 
 colab_call 900 upload -s "$SESSION" "$STAGE/chimaera-src.tar.gz" /content/chimaera-src.tar.gz
 for part in "$STAGE"/part-*.tar.gz; do
