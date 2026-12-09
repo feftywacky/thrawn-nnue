@@ -381,12 +381,19 @@ Results so far:
   22,039-position subset with trained networks for NEON (Clang, Apple M3) and
   natively for AVX2 (GCC 13, AMD EPYC), for full and ablated networks at 768
   and for a 512-wide network. NEON without the dot-product extension and the
-  scalar build were checked on the subset with the untrained network. The
-  AVX-512 path compiles (Clang and GCC, with and without VNNI) but has not
-  been executed: run steps 3 and 4 on AVX-512 hardware before shipping that
-  binary.
+  scalar build were checked on the subset with the untrained network.
+- AVX-512 without VNNI is byte-identical on the same subset, natively on an
+  Intel Xeon (Skylake, GCC 13; `make ARCH=x86-64-avx512` with `-mavx512vnni`
+  taken out of `ARCH_FLAGS`). The VNNI variant, which is what the Makefile
+  builds, compiles but has not been executed: run steps 3 and 4 on a CPU with
+  AVX-512 VNNI before shipping that binary.
 - Step 4 reports 0 failures over 275 root positions in every one of those
   configurations.
+- Open: on that Xeon the AVX-512 build ran at half the speed of the AVX2 build
+  (215 against 419 thousand nodes per second in `bench`), but the machine was
+  training a network at the time and the two runs did not see the same load.
+  Measure both on an idle AVX-512 machine before choosing which binary to ship
+  for such CPUs.
 
 ## Measured cost and value
 
