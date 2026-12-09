@@ -18,8 +18,9 @@ viriformat = "2.0.1"
 [features]
 cuda = ["bullet_lib/cuda", "bullet-trainer/cuda"]
 metal = ["bullet_lib/metal", "bullet-trainer/metal"]
-# A 512-wide accumulator instead of 768.
+# A 512- or 1024-wide accumulator instead of 768.
 w512 = []
+w1024 = []
 
 [profile.release]
 debug = false

@@ -22,8 +22,8 @@
 # Anything after `--` goes to the trainer unchanged, for example `-- --wdl 0.4`.
 # Each --variant "NAME:OPTIONS" trains one more network in the same session,
 # with OPTIONS appended to the trainer's arguments (a later option wins).
-# --width 512 trains the narrower accumulator; the engine must be built with
-# the same NNUE_WIDTH.
+# --width 512 or 1024 trains another accumulator width; the engine must be
+# built with the same NNUE_WIDTH.
 #
 # The VM is released when the script exits, however it exits.
 set -euo pipefail
@@ -39,7 +39,7 @@ VARIANTS=()
 usage() {
     sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
-    echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--width 768|512]"
+    echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--width 512|768|1024]"
     echo "         [--variant NAME:OPTIONS]... [--gpu T4] [--session NAME]"
     echo "         [-- trainer options]"
     exit 2
@@ -123,7 +123,8 @@ FEATURES="cuda"
 case "$WIDTH" in
     768) ;;
     512) FEATURES="cuda,w512" ;;
-    *) echo "--width must be 768 or 512" >&2; exit 2 ;;
+    1024) FEATURES="cuda,w1024" ;;
+    *) echo "--width must be 512, 768 or 1024" >&2; exit 2 ;;
 esac
 job setup 1200 --env "THRAWN_FEATURES=$FEATURES"
 job fit 1800 | tee "$STAGE/fit.txt"
