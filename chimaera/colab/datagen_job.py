@@ -22,7 +22,18 @@ With THRAWN_WALKS above zero every self-play chunk NAME.vf comes with
 NAME.walk.vf: positions a few random moves off the games, labelled with the
 network's static evaluation (the engine's `walks` option). With
 THRAWN_TREE_RATE above zero it comes with NAME.tree.vf: every so-many-th
-position the searches evaluated, with that evaluation (`treerate`).
+position the searches evaluated, with that evaluation (`treerate`). With
+THRAWN_PV_EVERY above zero it comes with NAME.pv.vf: the principal variation
+of every so-many-th search, each position with its static evaluation
+(`pvevery`).
+
+A student is a second engine, built from /content/student-src.tar.gz around
+/content/student.nnue when both are there. With THRAWN_STUDENT_EVERY = N every
+N'th chunk of a worker is played by the student instead, and what is kept of it
+is NAME.dagger.vf: the positions the student's searches evaluated
+(every THRAWN_STUDENT_RATE'th) and its principal variations, relabelled with
+the first engine's static evaluation. That is where a new network is taught about the positions its own
+mistakes lead it into.
 
 For a dry run off Colab, THRAWN_ROOT replaces /content, THRAWN_ARCH the
 detected build target and THRAWN_WORKERS the worker count.
@@ -76,6 +87,23 @@ while [ ! -e "$ROOT/STOP" ]; do
         chunk=$((chunk + 1))
         name=$(printf '%s-w%02d-%04d' "$THRAWN_TAG" "$worker" "$chunk")
         seed=$((THRAWN_SEED + worker * 1000003 + chunk))
+        if [ "${THRAWN_STUDENT_EVERY:-0}" -gt 0 ] && [ $((chunk % THRAWN_STUDENT_EVERY)) -eq 0 ] \
+            && [ -x "$ROOT/bin/student" ]; then
+            nice -n 19 "$ROOT/bin/student" datagen selfplay out "$ROOT/work/$name.student.vf" \
+                treeout "$ROOT/work/$name.student-tree.vf" treerate "$THRAWN_STUDENT_RATE" \
+                pvout "$ROOT/work/$name.student-pv.vf" pvevery 1 \
+                seconds "$THRAWN_CHUNK_SECONDS" nodes "$THRAWN_NODES" seed "$seed" hash 16 \
+                $THRAWN_BOOK_ARGS > "$ROOT/logs/$name.log" 2>&1 \
+                && nice -n 19 "$ROOT/bin/thrawn" datagen relabel in "$ROOT/work/$name.student-tree.vf" \
+                    out "$ROOT/work/$name.dagger.vf" >> "$ROOT/logs/$name.log" 2>&1 \
+                && nice -n 19 "$ROOT/bin/thrawn" datagen relabel in "$ROOT/work/$name.student-pv.vf" \
+                    out "$ROOT/work/$name.dagger.vf" >> "$ROOT/logs/$name.log" 2>&1 \
+                && mv "$ROOT/work/$name.dagger.vf" "$ROOT/data/$name.dagger.vf" \
+                || sleep 5
+            rm -f "$ROOT/work/$name.student.vf" "$ROOT/work/$name.student-tree.vf" \
+                "$ROOT/work/$name.student-pv.vf" "$ROOT/work/$name.dagger.vf"
+            continue
+        fi
         walk_args=""
         if [ "${THRAWN_WALKS:-0}" -gt 0 ]; then
             walk_args="walkout $ROOT/work/$name.walk.vf walks $THRAWN_WALKS walklen $THRAWN_WALK_LENGTH"
@@ -83,11 +111,15 @@ while [ ! -e "$ROOT/STOP" ]; do
         if [ "${THRAWN_TREE_RATE:-0}" -gt 0 ]; then
             walk_args="$walk_args treeout $ROOT/work/$name.tree.vf treerate $THRAWN_TREE_RATE"
         fi
+        if [ "${THRAWN_PV_EVERY:-0}" -gt 0 ]; then
+            walk_args="$walk_args pvout $ROOT/work/$name.pv.vf pvevery $THRAWN_PV_EVERY"
+        fi
         nice -n 19 "$ROOT/bin/thrawn" datagen selfplay out "$ROOT/work/$name.vf" \
             seconds "$THRAWN_CHUNK_SECONDS" nodes "$THRAWN_NODES" seed "$seed" hash 16 \
             $THRAWN_BOOK_ARGS $walk_args > "$ROOT/logs/$name.log" 2>&1 \
             && { [ ! -e "$ROOT/work/$name.walk.vf" ] || mv "$ROOT/work/$name.walk.vf" "$ROOT/data/$name.walk.vf"; } \
             && { [ ! -e "$ROOT/work/$name.tree.vf" ] || mv "$ROOT/work/$name.tree.vf" "$ROOT/data/$name.tree.vf"; } \
+            && { [ ! -e "$ROOT/work/$name.pv.vf" ] || mv "$ROOT/work/$name.pv.vf" "$ROOT/data/$name.pv.vf"; } \
             && mv "$ROOT/work/$name.vf" "$ROOT/data/$name.vf" \
             || sleep 5
     fi
@@ -152,6 +184,27 @@ def setup():
         print(probe.stdout[-2000:])
         sys.exit("the engine did not load its embedded network")
 
+    student = ROOT / "student-src.tar.gz"
+    if student.exists() and (ROOT / "student.nnue").exists():
+        student_source = ROOT / "student"
+        if student_source.exists():
+            shutil.rmtree(student_source)
+        subprocess.run(["tar", "-xzf", str(student), "-C", str(ROOT)], check=True)
+        build = subprocess.run(
+            ["make", f"-j{cpus}", f"ARCH={arch}", f"NNUE_FILE={ROOT / 'student.nnue'}",
+             "OUTPUT_NAME=student", f"BUILD_DIR={ENGINE.parent}", *setting("THRAWN_STUDENT_MAKE", "").split()],
+            cwd=student_source, capture_output=True, text=True)
+        if build.returncode != 0:
+            print(build.stdout[-3000:])
+            print(build.stderr[-3000:])
+            sys.exit("student engine build failed")
+        probe = subprocess.run([str(ENGINE.parent / "student")], input="quit\n", capture_output=True,
+                               text=True, timeout=120)
+        if "Loaded embedded default NNUE" not in probe.stdout:
+            print(probe.stdout[-2000:])
+            sys.exit("the student engine did not load its embedded network")
+        print("built the student engine", flush=True)
+
     games = ROOT / "games.txt"
     if games.exists():
         lines = games.read_text().splitlines()
@@ -172,6 +225,9 @@ def setup():
         THRAWN_WALKS=setting("THRAWN_WALKS", "0"),
         THRAWN_WALK_LENGTH=setting("THRAWN_WALK_LENGTH", "4"),
         THRAWN_TREE_RATE=setting("THRAWN_TREE_RATE", "0"),
+        THRAWN_PV_EVERY=setting("THRAWN_PV_EVERY", "0"),
+        THRAWN_STUDENT_EVERY=setting("THRAWN_STUDENT_EVERY", "0"),
+        THRAWN_STUDENT_RATE=setting("THRAWN_STUDENT_RATE", "48"),
     )
     WORKER.write_text(WORKER_SCRIPT)
     for worker in range(workers):
@@ -183,7 +239,8 @@ def setup():
           f"{environment['THRAWN_NODES']} nodes, seed {environment['THRAWN_SEED']}, "
           f"book {'yes' if book.exists() else 'no'}, "
           f"walks {environment['THRAWN_WALKS']} x {environment['THRAWN_WALK_LENGTH']}, "
-          f"tree rate {environment['THRAWN_TREE_RATE']}")
+          f"tree rate {environment['THRAWN_TREE_RATE']}, pv every {environment['THRAWN_PV_EVERY']}, "
+          f"student every {environment['THRAWN_STUDENT_EVERY']} at rate {environment['THRAWN_STUDENT_RATE']}")
 
 
 def status():
