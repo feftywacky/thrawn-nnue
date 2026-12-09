@@ -389,11 +389,13 @@ Results so far:
   AVX-512 VNNI before shipping that binary.
 - Step 4 reports 0 failures over 275 root positions in every one of those
   configurations.
-- Open: on that Xeon the AVX-512 build ran at half the speed of the AVX2 build
-  (215 against 419 thousand nodes per second in `bench`), but the machine was
-  training a network at the time and the two runs did not see the same load.
-  Measure both on an idle AVX-512 machine before choosing which binary to ship
-  for such CPUs.
+- On that Xeon, idle, AVX-512 without VNNI is no faster than AVX2: the same
+  evaluations per second within the noise, and 4% fewer nodes per second in
+  `bench` over three alternating rounds (473 to 496 thousand against 497 to
+  520). Skylake-generation CPUs lower their clock for 512-bit code, and the
+  accumulator updates are bound by memory, not by register width. Ship the
+  AVX2 binary for such CPUs; whether VNNI or a newer core changes the picture
+  is not measured.
 
 ## Measured cost and value
 

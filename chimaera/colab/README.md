@@ -85,10 +85,19 @@ Measured in December 2026:
   on one and 540 thousand on another. A position costs roughly twice its soft
   node limit, so:
 
-  | `--nodes` | positions per second (both workers) | per hour |
-  |---|---|---|
-  | 5000 | 50 (slower VM) | 180 thousand |
-  | 2000 | 120 to 250 | 0.45 to 0.9 million |
+  | `--nodes` | positions per second (both workers) | per hour | draws |
+  |---|---|---|---|
+  | 5000 | 50 (slower VM) | 180 thousand | |
+  | 2000 | 120 to 250 | 0.45 to 0.9 million | 45% |
+  | 400 | 1,600 | 5.8 million | 21% |
+
+  The rate grows faster than the node limit shrinks, because the last
+  iteration overshoots a small limit by less. Generation 0 switched to 400
+  nodes after its first networks: trained on 6,500 games they were five times
+  further from the search score than the previous network's *static*
+  evaluation, so the depth of the labels was not what held them back and the
+  number of games was. Go back to deeper searches once a network matches the
+  one that labels its data.
 
 - **One CPU session and one GPU session** run side by side. A second CPU
   session starts but is reclaimed within twenty minutes.
