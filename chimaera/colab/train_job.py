@@ -3,7 +3,7 @@
 THRAWN_ACTION selects what one invocation does:
 
   setup   install the Rust toolchain, unpack /content/chimaera-src.tar.gz and
-          build the trainer with bullet's CUDA backend
+          /content/data.tar, and build the trainer with bullet's CUDA backend
   fit     print dataset statistics and the fitted eval scale for /content/data/*.vf
           ("SCALE <K>" and "KEPT <positions>")
   train   start `train` detached, with THRAWN_TRAIN_ARGS appended; log in
@@ -69,6 +69,9 @@ def setup():
     if CRATE.exists():
         shutil.rmtree(CRATE)
     run(["tar", "-xzf", str(ROOT / "chimaera-src.tar.gz"), "-C", str(ROOT)], check=True)
+    if (ROOT / "data.tar").exists():
+        DATA.mkdir(exist_ok=True)
+        run(["tar", "-xf", str(ROOT / "data.tar"), "-C", str(DATA)], check=True)
     # Cargo reports each crate as it compiles, which keeps this call from
     # looking stalled.
     build = run(["cargo", "build", "--release", "--features", "cuda"], cwd=CRATE)

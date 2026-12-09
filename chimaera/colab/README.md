@@ -1,14 +1,18 @@
 # Running datagen and training on Colab
 
-Two drivers, each a local shell script that rents a VM with the `colab` CLI,
+Three drivers, each a local shell script that rents a VM with the `colab` CLI,
 does the work there, downloads the result and releases the VM:
 
 | script | VM | does |
 |---|---|---|
 | `datagen.sh` | CPU | builds Thrawn, runs one datagen worker per CPU, downloads finished chunks every ten minutes |
 | `train.sh` | GPU | builds the trainer with bullet's CUDA backend, fits the eval scale, trains, downloads the `.nnue` |
+| `match.sh` | CPU | builds two engine revisions and fastchess, plays a match, downloads the score and the games |
 
-`datagen_job.py` and `train_job.py` are the halves that run on the VM.
+The `*_job.py` files are the halves that run on the VM. The drivers only sleep
+and make short CLI calls, but the machine running them has to stay awake: data
+exists on the VM until a poll downloads it. Every CLI call has a deadline and
+polls are retried, because the CLI can hang when a connection drops.
 
 ## Once
 
@@ -34,6 +38,11 @@ colab/train.sh --data data/gen0 --name thrawn-nn-3 --out nets
 # 3. Check and embed.
 ./target/release/inspect compare nets/thrawn-nn-3.raw.bin nets/thrawn-nn-3.nnue data/gen0/<any>.vf
 make -C ~/Code/Thrawn NNUE_FILE=$PWD/nets/thrawn-nn-3.nnue
+
+# 4. A rough strength check against the previous network.
+colab/match.sh --engine ~/Code/Thrawn --new selfplay-nnue --new-net nets/thrawn-nn-3.nnue \
+    --base main --base-net ~/Code/Thrawn/nn/thrawn-nn-2.nnue \
+    --book prep/book.epd --games 200 --out matches/nn3-vs-nn2
 ```
 
 Which engine revision generates the data:
@@ -50,23 +59,29 @@ chunk number.
 
 ## What to expect on the free tier
 
-These are estimates until the first run prints real numbers (`datagen.sh`
-prints each worker's positions per second every ten minutes).
+Measured in December 2026:
 
-- A free CPU VM has 2 vCPUs. At the default 5000 soft nodes per move that is
-  on the order of 100–150 positions per second in total: roughly half a million
-  positions per hour, a few million per session.
-- A network of this size wants on the order of 10⁸ positions to reach the
-  strength of the one it replaces. Free-tier CPU time gets a first working
-  network and proves the loop; it does not get there. Options, cheapest first:
-  lower `--nodes` (more, shallower positions), several sessions over several
-  days, or one large spot instance for a day (datagen is one process per core
-  and needs nothing but the binary and a seed, so 64–96 cores scale linearly).
-- GPU runtimes are not always granted on the free tier. `train.sh` stops with
-  the CLI's error if the VM cannot be created; nothing is lost, run it again
-  later.
-- Training itself is short at these data sizes: `train.sh` picks about twelve
-  passes over the usable positions (`--epochs`), which is minutes on a T4.
+- **CPU VM**: 2 vCPUs (AMD EPYC 7B12, AVX2, no AVX-512). The engine searches
+  about 270 thousand nodes per second per worker there, a sixth of an Apple M3
+  core. A position costs roughly twice its soft node limit, so:
+
+  | `--nodes` | positions per second (both workers) | per hour |
+  |---|---|---|
+  | 5000 | 50 | 180 thousand |
+  | 2000 | about 125 | about 450 thousand |
+
+- **Two CPU sessions and one GPU session** could run at the same time.
+- **GPU VM**: a T4 trains this network at 830 thousand positions per second, so
+  twelve passes over 100 million positions is under half an hour. Building the
+  trainer (Rust toolchain, bullet with CUDA) takes about five minutes.
+  `train.sh` stops with the CLI's error if no GPU is granted; nothing is lost,
+  run it again later.
+
+Data is the constraint, not training. A network of this size wants on the
+order of 10⁸ positions; a free session yields a few million a day. Free-tier
+time gets a first working network and proves the loop. Beyond that, datagen is
+one process per core and needs nothing but the binary and a seed, so a rented
+64-core machine does in an hour what a free VM does in a week.
 
 ## Dry runs without Colab
 

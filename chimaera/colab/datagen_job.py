@@ -43,7 +43,9 @@ WORKER = ROOT / "worker.sh"
 RESCORE_GAMES_PER_PART = 100
 
 WORKER_SCRIPT = r"""#!/bin/bash
-# One datagen worker. Rescoring jobs are claimed first (a rename is atomic, so
+# One datagen worker. The engine runs at the lowest priority so the VM's
+# notebook server, which the driver talks to, always gets the CPU it needs.
+# Rescoring jobs are claimed first (a rename is atomic, so
 # two workers never take the same one); after that it is self-play in chunks.
 ROOT=$1
 worker=$2
@@ -60,7 +62,7 @@ while [ ! -e "$ROOT/STOP" ]; do
 
     if [ -n "$job" ]; then
         name="$THRAWN_TAG-rescore-$(basename "$job" | cut -d. -f1)"
-        "$ROOT/bin/thrawn" datagen rescore in "$job" out "$ROOT/work/$name.vf" \
+        nice -n 19 "$ROOT/bin/thrawn" datagen rescore in "$job" out "$ROOT/work/$name.vf" \
             nodes "$THRAWN_NODES" hash 16 > "$ROOT/logs/$name.log" 2>&1 \
             && mv "$ROOT/work/$name.vf" "$ROOT/data/$name.vf" \
             && rm -f "$job"
@@ -68,7 +70,7 @@ while [ ! -e "$ROOT/STOP" ]; do
         chunk=$((chunk + 1))
         name=$(printf '%s-w%02d-%04d' "$THRAWN_TAG" "$worker" "$chunk")
         seed=$((THRAWN_SEED + worker * 1000003 + chunk))
-        "$ROOT/bin/thrawn" datagen selfplay out "$ROOT/work/$name.vf" \
+        nice -n 19 "$ROOT/bin/thrawn" datagen selfplay out "$ROOT/work/$name.vf" \
             seconds "$THRAWN_CHUNK_SECONDS" nodes "$THRAWN_NODES" seed "$seed" hash 16 \
             $THRAWN_BOOK_ARGS > "$ROOT/logs/$name.log" 2>&1 \
             && mv "$ROOT/work/$name.vf" "$ROOT/data/$name.vf" \
