@@ -79,7 +79,7 @@ def setup():
             run(["tar", "-xf", str(ROOT / archive), "-C", str(directory)], check=True)
     # Cargo reports each crate as it compiles, which keeps this call from
     # looking stalled.
-    build = run(["cargo", "build", "--release", "--features", "cuda"], cwd=CRATE)
+    build = run(["cargo", "build", "--release", "--features", setting("THRAWN_FEATURES", "cuda")], cwd=CRATE)
     if build.returncode != 0:
         sys.exit("trainer build failed")
     print("trainer built")

@@ -2,7 +2,9 @@
 //! each one; the engine's `nnue.cpp` carries the same numbers.
 
 /// Accumulator width per perspective.
-pub const ACC: usize = 768;
+/// 768 unless the crate is built with `--features w512`. The engine is built
+/// for one width too (`make NNUE_WIDTH=...`) and refuses a file of another.
+pub const ACC: usize = if cfg!(feature = "w512") { 512 } else { 768 };
 /// Width of one perspective's pairwise output: `ACC / 2`.
 pub const HALF: usize = ACC / 2;
 

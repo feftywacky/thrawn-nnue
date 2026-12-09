@@ -19,6 +19,8 @@
 # Anything after `--` goes to the trainer unchanged, for example `-- --wdl 0.4`.
 # Each --variant "NAME:OPTIONS" trains one more network in the same session,
 # with OPTIONS appended to the trainer's arguments (a later option wins).
+# --width 512 trains the narrower accumulator; the engine must be built with
+# the same NNUE_WIDTH.
 #
 # The VM is released when the script exits, however it exits.
 set -euo pipefail
@@ -27,13 +29,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 DATA="" NAME="thrawn-nn-3" OUT="" SCALE=""
-EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20
+EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20 WIDTH=768
 VARIANTS=()
 
 usage() {
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
-    echo "         [--holdout N] [--variant NAME:OPTIONS]... [--gpu T4] [--session NAME] [-- trainer options]"
+    echo "         [--holdout N] [--width 768|512] [--variant NAME:OPTIONS]... [--gpu T4] [--session NAME]"
+    echo "         [-- trainer options]"
     exit 2
 }
 
@@ -45,6 +48,7 @@ while [ $# -gt 0 ]; do
         --scale) SCALE=$2 ;;
         --epochs) EPOCHS=$2 ;;
         --holdout) HOLDOUT=$2 ;;
+        --width) WIDTH=$2 ;;
         --variant) VARIANTS+=("$2") ;;
         --gpu) GPU=$2 ;;
         --session) SESSION=$2 ;;
@@ -100,7 +104,13 @@ if [ "$HELD" -gt 0 ]; then
     retry 2 colab_call 900 upload -s "$SESSION" "$STAGE/holdout.tar" /content/holdout.tar
 fi
 
-job setup 1200
+FEATURES="cuda"
+case "$WIDTH" in
+    768) ;;
+    512) FEATURES="cuda,w512" ;;
+    *) echo "--width must be 768 or 512" >&2; exit 2 ;;
+esac
+job setup 1200 --env "THRAWN_FEATURES=$FEATURES"
 job fit 1800 | tee "$STAGE/fit.txt"
 
 if [ -z "$SCALE" ]; then
