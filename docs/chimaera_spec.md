@@ -473,6 +473,14 @@ out, and reports each network's loss on them.
   of existing games). The loader keeps positions from ply 16 on that are not in
   check, whose recorded best move is quiet, and whose score is below 8000
   (`chimaera/src/data.rs`).
+- **Two kinds of label.** Game positions carry a search score. Self-play can
+  also write positions off the games (random walks, positions the searches
+  evaluated, principal variations) with the labelling network's *static*
+  evaluation, which costs no search, and can have a student network play some
+  chunks so that the positions its own searches reach come back with the
+  labelling network's evaluation. They are ordinary viriformat files next to
+  each chunk; `chimaera/colab/README.md` describes them and what they are
+  worth.
 - **Target**: `wdl * result + (1 - wdl) * sigmoid(score / scale)`.
 - **Loss**: squared error on `sigmoid(output)`, plus `l1_reg * mean(x)`.
 - **Optimiser**: AdamW, linear warmup then cosine decay.

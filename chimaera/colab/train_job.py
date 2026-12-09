@@ -7,7 +7,9 @@ THRAWN_ACTION selects what one invocation does:
           with bullet's CUDA backend
   fit     print dataset statistics and the fitted eval scale for /content/data/*.vf
           ("SCALE <K>" and "KEPT <positions>"); with THRAWN_SCALE set, that
-          scale is taken as given and the fit is skipped
+          scale is taken as given and the fit is skipped. If the driver has
+          also uploaded /content/kept-upload.json (positions per file name,
+          counted where it runs), nothing is read here at all
   train   start `train` detached for the network THRAWN_NAME, with
           THRAWN_TRAIN_ARGS appended; log in /content/train.log. THRAWN_DATA_ONLY
           and THRAWN_DATA_SKIP (regular expressions, searched in the file
@@ -37,6 +39,9 @@ CHECKPOINTS = ROOT / "checkpoints"
 LOG = ROOT / "train.log"
 EXIT_CODE = ROOT / "train.exit"
 KEPT_PER_FILE = ROOT / "kept.json"
+UPLOADED_COUNTS = ROOT / "kept-upload.json"
+# Files of positions off the games, written next to a chunk by datagen.
+EXTRA_FILES = r"[.](walk|tree|pv|dagger)[.]vf$"
 CARGO_BIN = pathlib.Path.home() / ".cargo" / "bin"
 CUDA = pathlib.Path("/usr/local/cuda")
 
@@ -98,6 +103,19 @@ def setup():
 
 
 def fit():
+    given = setting("THRAWN_SCALE", "")
+    if given and UPLOADED_COUNTS.exists():
+        counts = json.loads(UPLOADED_COUNTS.read_text())
+        files = data_files()
+        if all(os.path.basename(path) in counts for path in files):
+            per_file = {path: counts[os.path.basename(path)] for path in files}
+            KEPT_PER_FILE.write_text(json.dumps(per_file))
+            print(f"position counts for {len(files)} files came with the upload")
+            print(f"KEPT {sum(per_file.values())}")
+            print(f"SCALE {given}")
+            return
+        print("the uploaded position counts do not cover the files here; counting")
+
     inspect = str(CRATE / "target" / "release" / "inspect")
     print("$", inspect, "stats", f"<{len(data_files())} files>", flush=True)
     stats = subprocess.run([inspect, "stats", *data_files()], env=tool_environment(),
@@ -109,12 +127,27 @@ def fit():
             _, kept, path = line.split(" ", 2)
             per_file[path] = int(kept)
     KEPT_PER_FILE.write_text(json.dumps(per_file))
+
+    # Walks, tree samples, PV lines and student chunks repeat positions of the
+    # games by design. The check for games generated twice is about the game
+    # files, so their repeats are counted separately and reported in place of
+    # the figure for everything.
+    games = [path for path in data_files() if not re.search(EXTRA_FILES, os.path.basename(path))]
+    if 0 < len(games) < len(data_files()):
+        print("$", inspect, "stats", f"<{len(games)} game files>", flush=True)
+        of_games = subprocess.run([inspect, "stats", *games], env=tool_environment(),
+                                  capture_output=True, text=True, check=True).stdout
+        repeats = [line for line in of_games.splitlines() if line.startswith("repeated")]
+        everything = [line for line in stats.splitlines() if line.startswith("repeated")]
+        stats = "\n".join(line for line in stats.splitlines() if not line.startswith("repeated"))
+        stats += "\n" + "\n".join(repeats)
+        stats += "\nthe two lines above are for the game files; with the walk, tree, PV and student files:"
+        stats += "".join("\n  all files: " + line for line in everything)
     print("\n".join(line for line in stats.splitlines() if not line.startswith("FILE ")))
 
     kept = re.search(r"kept by filter\s+(\d+)", stats)
     if not kept:
         sys.exit("could not read the statistics above")
-    given = setting("THRAWN_SCALE", "")
     if given:
         fitted = given
     else:

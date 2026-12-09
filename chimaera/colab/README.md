@@ -54,6 +54,12 @@ colab/train.sh --data data/gen0 --name e12 --out nets/sweep \
     --variant "e24:--epochs 24" --variant "wdl5:--wdl 0.5"
 ```
 
+A variant can also train on part of the files: `--skip-data REGEX` and
+`--only-data REGEX` among its options select by file name, and its epochs are
+then passes over those files. With `--scale K` given there is nothing to fit,
+and `train.sh` counts the positions and checks for repeats on this machine
+before it rents the VM (build `inspect` first: `cargo build --release`).
+
 Which engine revision generates the data:
 
 - **Generation 0** has no Chimaera network yet, so it uses the previous
@@ -75,6 +81,37 @@ ones, `train.sh` refuses data where more than a tenth of the late positions do,
 and `inspect dedup out.vf in.vf...` keeps one copy of each game. A held-out
 file that shares games with the training files measures memory, not
 generalisation, so look at the `repeated` lines before trusting a loss.
+
+## Positions that cost no search
+
+A search score costs hundreds of nodes; a static evaluation of the network
+that labels the data costs one. While a new network is still further from that
+network's static evaluation than a shallow search is (see the label table
+below), positions matter more than label depth, and `thrawn datagen selfplay`
+can write three kinds of extra positions next to each chunk, all labelled with
+the static evaluation and all quiet (not in check, nothing to win by a capture
+or promotion):
+
+| file | option | what |
+|---|---|---|
+| `NAME.walk.vf` | `--walks N --walk-length L` | N walks off each game position: one random legal move, then random quiet moves, up to L positions |
+| `NAME.tree.vf` | `--tree-rate R` | every R'th position the searches evaluated, with the evaluation the search computed anyway |
+| `NAME.pv.vf` | `--pv-every N` | the principal variation of every N'th search, played out |
+
+They are taken from game positions at least 15 plies in and scored within 600
+cp of level. None of them changes the games: the games of a seed are
+byte-identical with every option on. Each file is ordinary viriformat (a walk
+or PV line is a short game starting at the game position, a tree sample a game
+of one entry), so `inspect` and the trainer read them as they are, and
+`train.sh --skip-data '[.](walk|tree|pv)[.]'` leaves them out.
+
+A **student** goes one step further. `--student-rev` and `--student-net` name
+a second engine, usually the newest network of the generation being trained.
+Every `--student-every`'th chunk is then played by the student, and what its
+searches evaluated and expected comes back as `NAME.dagger.vf`, relabelled by
+the first engine (`thrawn datagen relabel`). A network's worst errors are in
+positions its own search steers into, and only this puts those positions in
+front of it with a trustworthy label.
 
 ## What to expect on the free tier
 
@@ -98,6 +135,24 @@ Measured in December 2026:
   evaluation, so the depth of the labels was not what held them back and the
   number of games was. Go back to deeper searches once a network matches the
   one that labels its data.
+
+  Do not go below 400. Squared error against a 5000-node score (sigmoid scale
+  268, 7,417 positions of 83 rescored games, hash kept between moves as in
+  datagen):
+
+  | label | error | mean difference when the 5000-node score is under 300 cp |
+  |---|---|---|
+  | static evaluation | 0.0043 | 49 cp |
+  | 100 nodes | 0.0114 | 78 cp |
+  | 200 nodes | 0.0057 | 52 cp |
+  | 400 nodes | 0.0033 | 39 cp |
+  | 2000 nodes | 0.0010 | 21 cp |
+
+  A search of one or two hundred nodes is a worse label than no search at
+  all: it picks, among noisy evaluations, the ones that flatter the side to
+  move. At 400 nodes a search label is only a little better than the static
+  evaluation, which is why the positions of the previous section are worth
+  having.
 
 - **One CPU session and one GPU session** run side by side. A second CPU
   session starts but is reclaimed within twenty minutes.

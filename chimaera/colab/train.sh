@@ -16,10 +16,16 @@
 # --holdout-list FILE names the held-out files instead (one per line), which
 # keeps the number comparable while a dataset grows. --subsample K trains on
 # every K'th remaining file only, for measuring what more data buys.
-# The run stops if more than a tenth of the late positions repeat earlier ones
-# (the same games generated twice; see `inspect dedup`) unless --allow-repeats.
+# The run stops if more than a tenth of the late positions of the game files
+# repeat earlier ones (the same games generated twice; see `inspect dedup`)
+# unless --allow-repeats. Files of positions off the games (NAME.walk.vf,
+# .tree.vf, .pv.vf, .dagger.vf) repeat game positions by design and are left
+# out of that check.
 #
-# --scale defaults to the value fitted to the data (inspect fit-scale).
+# --scale defaults to the value fitted to the data (inspect fit-scale). With
+# --scale given and `inspect` built here (cargo build --release), nothing is
+# left to fit, and the positions are counted and the repeats checked on this
+# machine before a VM is rented.
 # A run makes --epochs passes (default 12) over the positions the filter keeps.
 # Anything after `--` goes to the trainer unchanged, for example `-- --wdl 0.4`.
 # Each --variant "NAME:OPTIONS" trains one more network in the same session,
@@ -42,7 +48,7 @@ HOLDOUT_LIST="" SUBSAMPLE=1 ALLOW_REPEATS=0
 VARIANTS=()
 
 usage() {
-    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
     echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--allow-repeats]"
     echo "         [--width 512|768|1024]"
@@ -118,17 +124,51 @@ done < "$STAGE/train.list"
 for list in "$STAGE"/part-*.list; do
     tar -cf "${list%.list}.tar" -C "$DATA" -T "$list"
 done
-# Held-out walk and tree files (static evaluations of positions off the games)
-# are kept out of training like any other but stay here: the loss reported for
-# a network is its loss on game positions.
+# Held-out files of positions off the games are kept out of training like any
+# other but stay here: the loss reported for a network is its loss on game
+# positions.
+EXTRA_FILES='\.(walk|tree|pv|dagger)\.vf$'
 if [ -s "$STAGE/holdout.list" ]; then cp "$STAGE/holdout.list" "$OUT/$NAME.holdout.txt"; fi
-grep -v -E '\.(walk|tree)\.vf$' "$STAGE/holdout.list" > "$STAGE/holdout-games.list" || true
+grep -v -E "$EXTRA_FILES" "$STAGE/holdout.list" > "$STAGE/holdout-games.list" || true
 HELD=$(wc -l < "$STAGE/holdout-games.list" | tr -d ' ')
 if [ "$HELD" -gt 0 ]; then
     tar -cf "$STAGE/holdout.tar" -C "$DATA" -T "$STAGE/holdout-games.list"
 fi
 echo "training on $(wc -l < "$STAGE/train.list" | tr -d ' ') files in $(( PART + 1 )) uploads," \
     "holding out $(wc -l < "$STAGE/holdout.list" | tr -d ' ') ($HELD scored on the VM)"
+
+# Games played more than once inflate the dataset and, when one copy lands in
+# the held-out files, turn the held-out loss into a training loss.
+check_repeats() {  # check_repeats <file holding `inspect stats` output>
+    local repeated
+    repeated=$(awk '$1 == "repeated" && $2 == "late" { sub("%", "", $3); print $3; exit }' "$1")
+    if [ -n "$repeated" ] && awk -v r="$repeated" 'BEGIN { exit !(r > 10) }'; then
+        echo "$repeated% of the late positions repeat earlier ones: the data holds the same games more than once." >&2
+        echo "Remove them with 'inspect dedup', or pass --allow-repeats." >&2
+        [ "$ALLOW_REPEATS" -eq 1 ] || exit 1
+    fi
+}
+
+# With a scale given nothing is fitted, and counting positions and checking
+# for repeats needs no GPU: a pass over a large dataset is minutes of a GPU
+# session otherwise.
+INSPECT="$REPO/chimaera/target/release/inspect"
+LOCAL_COUNT=0
+if [ -n "$SCALE" ] && [ -x "$INSPECT" ] \
+    && "$INSPECT" count "$DATA/$(head -n 1 "$STAGE/train.list")" > /dev/null 2>&1; then
+    (cd "$DATA" && "$INSPECT" count $(cat "$STAGE/train.list")) > "$STAGE/count.txt"
+    awk 'BEGIN { printf "{" } $1 == "FILE" { printf "%s\"%s\": %s", sep, $3, $2; sep = ", " } END { print "}" }' \
+        "$STAGE/count.txt" > "$STAGE/kept-upload.json"
+    grep -v -E "$EXTRA_FILES" "$STAGE/train.list" > "$STAGE/train-games.list" || true
+    if [ -s "$STAGE/train-games.list" ]; then
+        (cd "$DATA" && "$INSPECT" stats $(cat "$STAGE/train-games.list")) | grep -v '^FILE ' > "$STAGE/stats-local.txt"
+        echo "the $(wc -l < "$STAGE/train-games.list" | tr -d ' ') game files:"
+        cat "$STAGE/stats-local.txt"
+        check_repeats "$STAGE/stats-local.txt"
+    fi
+    echo "positions the filter keeps, all files: $(awk '$1 == "KEPT" { print $2 }' "$STAGE/count.txt")"
+    LOCAL_COUNT=1
+fi
 
 job() {  # job <action> <seconds without output allowed> [extra --env ...]
     local action=$1 quiet=$2
@@ -147,6 +187,9 @@ done
 if [ "$HELD" -gt 0 ]; then
     retry 2 colab_call 900 upload -s "$SESSION" "$STAGE/holdout.tar" /content/holdout.tar
 fi
+if [ "$LOCAL_COUNT" -eq 1 ]; then
+    retry 2 colab_call 300 upload -s "$SESSION" "$STAGE/kept-upload.json" /content/kept-upload.json
+fi
 
 FEATURES="cuda"
 case "$WIDTH" in
@@ -162,15 +205,7 @@ if [ -z "$SCALE" ]; then
     SCALE=$(awk '$1 == "SCALE" { printf "%.0f", $2 }' "$STAGE/fit.txt")
 fi
 KEPT=$(awk '$1 == "KEPT" { print $2 }' "$STAGE/fit.txt")
-
-# Games played more than once inflate the dataset and, when one copy lands in
-# the held-out files, turn the held-out loss into a training loss.
-REPEATED=$(awk '$1 == "repeated" && $2 == "late" { sub("%", "", $3); print $3 }' "$STAGE/fit.txt")
-if [ -n "$REPEATED" ] && awk -v r="$REPEATED" 'BEGIN { exit !(r > 10) }'; then
-    echo "$REPEATED% of the late positions repeat earlier ones: the data holds the same games more than once." >&2
-    echo "Remove them with 'inspect dedup', or pass --allow-repeats." >&2
-    [ "$ALLOW_REPEATS" -eq 1 ] || exit 1
-fi
+[ "$LOCAL_COUNT" -eq 1 ] || check_repeats "$STAGE/fit.txt"
 BASE_ARGS="--scale $SCALE --positions $KEPT --epochs $EPOCHS $EXTRA"
 
 # train_one <name> <trainer options>: trains, scores and downloads one network.
