@@ -519,6 +519,11 @@ out, and reports each network's loss on them.
   labelling network's evaluation. They are ordinary viriformat files next to
   each chunk; `chimaera/colab/README.md` describes them and what they are
   worth.
+- **Order.** bullet's loader reads the files in the order given, over and
+  over, and shuffles within a window of `--buffer-mb` (1024 MB is 16.8 million
+  positions). A dataset larger than the window should be given in mixed order
+  (`train_job.py` shuffles the file list) and a wider window: 4096 MB fits a
+  Colab VM.
 - **Target**: `wdl * result + (1 - wdl) * sigmoid(score / scale)`.
 - **Loss**: squared error on `sigmoid(output)`, plus `l1_reg * mean(x)`.
 - **Optimiser**: AdamW, linear warmup then cosine decay.
