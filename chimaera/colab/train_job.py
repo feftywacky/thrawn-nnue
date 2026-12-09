@@ -45,7 +45,7 @@ def tool_environment():
 
 
 def data_files():
-    files = sorted(str(path) for path in DATA.glob("*.vf"))
+    files = sorted(str(path) for path in DATA.glob("[!.]*.vf"))
     if not files:
         sys.exit(f"no .vf files in {DATA}")
     return files
@@ -134,7 +134,7 @@ def status():
 
 
 def loss():
-    files = sorted(str(path) for path in HOLDOUT.glob("*.vf"))
+    files = sorted(str(path) for path in HOLDOUT.glob("[!.]*.vf"))
     if not files:
         sys.exit(f"no .vf files in {HOLDOUT}")
     network = CHECKPOINTS / f"{setting('THRAWN_NAME', 'net')}.nnue"

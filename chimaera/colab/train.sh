@@ -74,6 +74,8 @@ for file in $(cd "$DATA" && ls *.vf | sort); do
     fi
 done
 # One archive instead of one upload per chunk: a dataset is hundreds of files.
+# COPYFILE_DISABLE keeps macOS tar from adding a "._name" companion per file.
+export COPYFILE_DISABLE=1
 tar -cf "$STAGE/data.tar" -C "$DATA" -T "$STAGE/train.list"
 HELD=$(wc -l < "$STAGE/holdout.list" | tr -d ' ')
 if [ "$HELD" -gt 0 ]; then
