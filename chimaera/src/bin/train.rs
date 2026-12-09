@@ -15,7 +15,11 @@ use std::{collections::HashMap, fs, process::exit};
 use bullet_lib::{
     game::formats::bulletformat::ChessBoard,
     value::{
-        loader::{ViriBinpackLoader, viribinpack::ViriFilter},
+        loader::{
+            SfBinpackLoader, ViriBinpackLoader,
+            sfbinpack::{MoveType, PieceType, TrainingDataEntry},
+            viribinpack::ViriFilter,
+        },
         save::save_to_checkpoint,
     },
 };
@@ -252,6 +256,16 @@ fn saved_format(config: &Config) -> Vec<SavedFormat> {
     ]
 }
 
+/// The filter bullet's own example applies to binpacks: past the
+/// opening, not in check, a sane score, and a quiet move played.
+fn keep_binpack_entry(entry: &TrainingDataEntry) -> bool {
+    entry.ply >= 16
+        && !entry.pos.is_checked(entry.pos.side_to_move())
+        && entry.score.unsigned_abs() <= 10000
+        && entry.mv.mtype() == MoveType::Normal
+        && entry.pos.piece_at(entry.mv.to()).piece_type() == PieceType::None
+}
+
 fn main() {
     let config = Config::parse();
 
@@ -347,12 +361,6 @@ fn main() {
 
     let format = saved_format(&config);
     let paths: Vec<&str> = config.data.iter().map(String::as_str).collect();
-    let reader = ViriBinpackLoader::new_concat_multiple(
-        &paths,
-        config.buffer_mb,
-        config.threads,
-        ViriFilter::Custom(should_keep),
-    );
     let mapper = make_mapper(&inputs, config.scale, config.wdl);
 
     fs::create_dir_all(&config.out).unwrap();
@@ -370,37 +378,53 @@ fn main() {
         config.superbatches, config.batches, config.batch_size, config.warmup_batches
     );
 
-    train(
-        &mut optimiser,
-        TrainingSchedule {
-            steps: TrainingSteps {
-                batch_size: config.batch_size,
-                batches_per_superbatch: config.batches,
-                start_superbatch: 1,
-                end_superbatch: config.superbatches,
+    macro_rules! run {
+        ($reader:expr) => {
+        train(
+            &mut optimiser,
+            TrainingSchedule {
+                steps: TrainingSteps {
+                    batch_size: config.batch_size,
+                    batches_per_superbatch: config.batches,
+                    start_superbatch: 1,
+                    end_superbatch: config.superbatches,
+                },
+                // Linear warmup, then cosine decay over the whole run.
+                lr_schedule: Box::new(move |step: Step| {
+                    let batch = step.total_batches() as f32;
+                    let t = (batch / total_batches).clamp(0.0, 1.0);
+                    let cosine = final_lr + 0.5 * (lr - final_lr) * (1.0 + (std::f32::consts::PI * t).cos());
+                    if warmup > 0 && batch < warmup as f32 { cosine * (batch + 1.0) / warmup as f32 } else { cosine }
+                }),
+                log_rate: 64,
+                track_grad_norms: false,
             },
-            // Linear warmup, then cosine decay over the whole run.
-            lr_schedule: Box::new(move |step: Step| {
-                let batch = step.total_batches() as f32;
-                let t = (batch / total_batches).clamp(0.0, 1.0);
-                let cosine = final_lr + 0.5 * (lr - final_lr) * (1.0 + (std::f32::consts::PI * t).cos());
-                if warmup > 0 && batch < warmup as f32 { cosine * (batch + 1.0) / warmup as f32 } else { cosine }
-            }),
-            log_rate: 64,
-            track_grad_norms: false,
-        },
-        ReadMapLoader::new(reader, mapper.clone(), config.threads as u8),
-        |_, _, _| {},
-        |optimiser, step| {
-            let superbatch = step.superbatch();
-            if superbatch.is_multiple_of(save_rate) || superbatch == step.final_superbatch() {
-                let path = format!("{out}/{name}-{superbatch}");
-                save_to_checkpoint(optimiser, &save_format, &path);
-                println!("Saved [{path}]");
-            }
-        },
-    )
-    .unwrap();
+            ReadMapLoader::new($reader, mapper.clone(), config.threads as u8),
+            |_, _, _| {},
+            |optimiser, step| {
+                let superbatch = step.superbatch();
+                if superbatch.is_multiple_of(save_rate) || superbatch == step.final_superbatch() {
+                    let path = format!("{out}/{name}-{superbatch}");
+                    save_to_checkpoint(optimiser, &save_format, &path);
+                    println!("Saved [{path}]");
+                }
+            },
+        )
+        .unwrap();
+        };
+    }
+    // Files named *.binpack are the public training sets
+    // (binpack format); everything else is viriformat from Thrawn's datagen.
+    if paths.iter().all(|path| path.ends_with(".binpack")) {
+        run!(SfBinpackLoader::new_concat_multiple(&paths, config.buffer_mb, config.threads, keep_binpack_entry));
+    } else {
+        run!(ViriBinpackLoader::new_concat_multiple(
+            &paths,
+            config.buffer_mb,
+            config.threads,
+            ViriFilter::Custom(should_keep),
+        ));
+    }
 
     let last = format!("{}/{}-{}", config.out, config.name, config.superbatches);
     let nnue = format!("{}/{}.nnue", config.out, config.name);
