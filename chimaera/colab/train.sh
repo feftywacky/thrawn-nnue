@@ -24,6 +24,9 @@
 # Anything after `--` goes to the trainer unchanged, for example `-- --wdl 0.4`.
 # Each --variant "NAME:OPTIONS" trains one more network in the same session,
 # with OPTIONS appended to the trainer's arguments (a later option wins).
+# Among the trainer options, here and after `--`, "--only-data REGEX" and
+# "--skip-data REGEX" restrict that network to the training files whose names
+# match, or do not match; its epochs are then passes over those files.
 # --width 512 or 1024 trains another accumulator width; the engine must be
 # built with the same NNUE_WIDTH.
 #
@@ -98,10 +101,10 @@ for file in $(cd "$DATA" && ls *.vf | sort); do
 done
 # Archives instead of one upload per chunk: a dataset is hundreds of files.
 # An upload of 100 MB is refused (75 MB went through), so the data travels in
-# parts of about 50 MB. COPYFILE_DISABLE keeps macOS tar from adding a
+# parts of at most 72 MB. COPYFILE_DISABLE keeps macOS tar from adding a
 # "._name" companion per file.
 export COPYFILE_DISABLE=1
-PART=0 PART_BYTES=0 PART_LIMIT=50000000
+PART=0 PART_BYTES=0 PART_LIMIT=72000000
 : > "$STAGE/part-000.list"
 while read -r file; do
     SIZE=$(wc -c < "$DATA/$file" | tr -d ' ')
@@ -148,7 +151,7 @@ case "$WIDTH" in
     *) echo "--width must be 512, 768 or 1024" >&2; exit 2 ;;
 esac
 job setup 1200 --env "THRAWN_FEATURES=$FEATURES"
-job fit 1800 | tee "$STAGE/fit.txt"
+job fit 1800 --env "THRAWN_SCALE=$SCALE" | tee "$STAGE/fit.txt"
 
 if [ -z "$SCALE" ]; then
     SCALE=$(awk '$1 == "SCALE" { printf "%.0f", $2 }' "$STAGE/fit.txt")
@@ -167,10 +170,21 @@ BASE_ARGS="--scale $SCALE --positions $KEPT --epochs $EPOCHS $EXTRA"
 
 # train_one <name> <trainer options>: trains, scores and downloads one network.
 train_one() {
-    local name=$1 options=$2 failed=0
+    local name=$1 options=$2 failed=0 only="" skip="" words=()
     echo
     echo "=== $name: $options"
-    job train 120 --env "THRAWN_NAME=$name" --env "THRAWN_TRAIN_ARGS=$options"
+    # --only-data and --skip-data are for the job, not for the trainer.
+    set -f; set -- $options; set +f
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --only-data) only=$2; shift 2 ;;
+            --skip-data) skip=$2; shift 2 ;;
+            *) words+=("$1"); shift ;;
+        esac
+    done
+    options="${words[*]}"
+    job train 120 --env "THRAWN_NAME=$name" --env "THRAWN_TRAIN_ARGS=$options" \
+        --env "THRAWN_DATA_ONLY=$only" --env "THRAWN_DATA_SKIP=$skip"
 
     while true; do
         sleep "$POLL"

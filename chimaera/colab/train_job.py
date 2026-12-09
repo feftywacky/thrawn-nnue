@@ -6,9 +6,12 @@ THRAWN_ACTION selects what one invocation does:
           /content/data-part-*.tar and /content/holdout.tar, and build the trainer
           with bullet's CUDA backend
   fit     print dataset statistics and the fitted eval scale for /content/data/*.vf
-          ("SCALE <K>" and "KEPT <positions>")
+          ("SCALE <K>" and "KEPT <positions>"); with THRAWN_SCALE set, that
+          scale is taken as given and the fit is skipped
   train   start `train` detached for the network THRAWN_NAME, with
-          THRAWN_TRAIN_ARGS appended; log in /content/train.log
+          THRAWN_TRAIN_ARGS appended; log in /content/train.log. THRAWN_DATA_ONLY
+          and THRAWN_DATA_SKIP (regular expressions, searched in the file
+          names) restrict the run to part of the files
   status  print the tail of the log, and once training ended "DONE <exit code>"
           and "RAW <path>", the float weights of THRAWN_NAME's last checkpoint
   loss    print THRAWN_NAME's loss on /content/holdout/*.vf, data it never saw
@@ -18,6 +21,7 @@ Training runs detached so it survives between `colab exec` calls.
 For a dry run off Colab, THRAWN_ROOT replaces /content.
 """
 
+import json
 import os
 import pathlib
 import re
@@ -32,6 +36,7 @@ HOLDOUT = ROOT / "holdout"
 CHECKPOINTS = ROOT / "checkpoints"
 LOG = ROOT / "train.log"
 EXIT_CODE = ROOT / "train.exit"
+KEPT_PER_FILE = ROOT / "kept.json"
 CARGO_BIN = pathlib.Path.home() / ".cargo" / "bin"
 CUDA = pathlib.Path("/usr/local/cuda")
 
@@ -44,10 +49,14 @@ def tool_environment():
     return dict(os.environ, PATH=f"{CARGO_BIN}:{os.environ['PATH']}", CUDA_PATH=str(CUDA))
 
 
-def data_files():
+def data_files(only="", skip=""):
     files = sorted(str(path) for path in DATA.glob("[!.]*.vf"))
+    if only:
+        files = [path for path in files if re.search(only, os.path.basename(path))]
+    if skip:
+        files = [path for path in files if not re.search(skip, os.path.basename(path))]
     if not files:
-        sys.exit(f"no .vf files in {DATA}")
+        sys.exit(f"no .vf files in {DATA}" + (" match the selection" if only or skip else ""))
     return files
 
 
@@ -90,17 +99,35 @@ def setup():
 
 def fit():
     inspect = str(CRATE / "target" / "release" / "inspect")
-    stats = run([inspect, "stats", *data_files()], capture_output=True, text=True, check=True).stdout
-    print(stats)
-    scale = run([inspect, "fit-scale", *data_files()], capture_output=True, text=True, check=True).stdout
-    print(scale)
+    print("$", inspect, "stats", f"<{len(data_files())} files>", flush=True)
+    stats = subprocess.run([inspect, "stats", *data_files()], env=tool_environment(),
+                           capture_output=True, text=True, check=True).stdout
+    # "FILE <kept> <path>" lines: what `train` needs to size a run on part of the files.
+    per_file = {}
+    for line in stats.splitlines():
+        if line.startswith("FILE "):
+            _, kept, path = line.split(" ", 2)
+            per_file[path] = int(kept)
+    KEPT_PER_FILE.write_text(json.dumps(per_file))
+    print("\n".join(line for line in stats.splitlines() if not line.startswith("FILE ")))
 
     kept = re.search(r"kept by filter\s+(\d+)", stats)
-    fitted = re.search(r"scale K\s+([0-9.]+)", scale)
-    if not kept or not fitted:
+    if not kept:
         sys.exit("could not read the statistics above")
+    given = setting("THRAWN_SCALE", "")
+    if given:
+        fitted = given
+    else:
+        print("$", inspect, "fit-scale", f"<{len(data_files())} files>", flush=True)
+        scale = subprocess.run([inspect, "fit-scale", *data_files()], env=tool_environment(),
+                               capture_output=True, text=True, check=True).stdout
+        print(scale)
+        match = re.search(r"scale K\s+([0-9.]+)", scale)
+        if not match:
+            sys.exit("could not read the fitted scale above")
+        fitted = match.group(1)
     print(f"KEPT {kept.group(1)}")
-    print(f"SCALE {fitted.group(1)}")
+    print(f"SCALE {fitted}")
 
 
 def train():
@@ -109,8 +136,17 @@ def train():
     EXIT_CODE.unlink(missing_ok=True)
 
     trainer = CRATE / "target" / "release" / "train"
-    arguments = [str(trainer), "--data", ",".join(data_files()), "--out", str(CHECKPOINTS),
+    files = data_files(setting("THRAWN_DATA_ONLY", ""), setting("THRAWN_DATA_SKIP", ""))
+    arguments = [str(trainer), "--data", ",".join(files), "--out", str(CHECKPOINTS),
                  "--name", setting("THRAWN_NAME", "net"), *setting("THRAWN_TRAIN_ARGS", "").split()]
+    if len(files) != len(data_files()):
+        # An epoch is a pass over the files this run trains on, not over all of them.
+        per_file = json.loads(KEPT_PER_FILE.read_text()) if KEPT_PER_FILE.exists() else {}
+        if not all(path in per_file for path in files):
+            sys.exit("no position counts for the selected files: run the fit action first")
+        kept = sum(per_file[path] for path in files)
+        arguments += ["--positions", str(kept)]
+        print(f"selected {len(files)} of {len(data_files())} files, {kept} positions")
     # The shell wrapper records the exit code, which is how `status` knows the
     # run is over and whether it worked.
     command = " ".join(f"'{argument}'" for argument in arguments)
@@ -118,7 +154,8 @@ def train():
         ["bash", "-c", f"{command} > '{LOG}' 2>&1; echo $? > '{EXIT_CODE}'"],
         env=tool_environment(), start_new_session=True, stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    print("started:", " ".join(arguments))
+    listed = [argument if index != 2 else f"<{len(files)} files>" for index, argument in enumerate(arguments)]
+    print("started:", " ".join(listed))
 
 
 def status():

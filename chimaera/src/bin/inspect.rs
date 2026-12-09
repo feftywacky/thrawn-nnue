@@ -76,41 +76,46 @@ fn stats(paths: &[String]) {
     const LATE_PIECES: usize = 24;
     let mut sampled = [0u64; 2];
     let mut seen = [std::collections::HashSet::<u64>::new(), std::collections::HashSet::new()];
+    let mut kept_per_file = Vec::with_capacity(paths.len());
 
-    for_each_game(paths, |game| {
-        games += 1;
-        positions += game.len() as u64;
-        longest = longest.max(game.len());
-        let wdl = wdl_value(game);
-        results[(wdl * 2.0) as usize] += 1;
+    for path in paths {
+        let kept_before = kept;
+        for_each_game(std::slice::from_ref(path), |game| {
+            games += 1;
+            positions += game.len() as u64;
+            longest = longest.max(game.len());
+            let wdl = wdl_value(game);
+            results[(wdl * 2.0) as usize] += 1;
 
-        let (mut board, _, _, _) = game.initial_position.unpack();
-        for (mv, score) in &game.moves {
-            let score = score.get();
-            if !board.legal_moves().contains(mv) {
-                illegal += 1;
-                break;
-            }
-            if should_keep(&board, *mv, score, wdl) {
-                kept += 1;
-                let pieces = board.pieces.occupied().count() as usize;
-                piece_hist[pieces] += 1;
-                bucket_hist[chimaera::arch::output_bucket(pieces as u32)] += 1;
-                let abs = f64::from(score).abs();
-                sum_abs += abs;
-                score_hist[((abs / 100.0) as usize).min(10)] += 1;
+            let (mut board, _, _, _) = game.initial_position.unpack();
+            for (mv, score) in &game.moves {
+                let score = score.get();
+                if !board.legal_moves().contains(mv) {
+                    illegal += 1;
+                    break;
+                }
+                if should_keep(&board, *mv, score, wdl) {
+                    kept += 1;
+                    let pieces = board.pieces.occupied().count() as usize;
+                    piece_hist[pieces] += 1;
+                    bucket_hist[chimaera::arch::output_bucket(pieces as u32)] += 1;
+                    let abs = f64::from(score).abs();
+                    sum_abs += abs;
+                    score_hist[((abs / 100.0) as usize).min(10)] += 1;
 
-                let key = board.zobrist_key();
-                if key & 7 == 0 {
-                    for class in 0..(if pieces <= LATE_PIECES { 2 } else { 1 }) {
-                        sampled[class] += 1;
-                        seen[class].insert(key);
+                    let key = board.zobrist_key();
+                    if key & 7 == 0 {
+                        for class in 0..(if pieces <= LATE_PIECES { 2 } else { 1 }) {
+                            sampled[class] += 1;
+                            seen[class].insert(key);
+                        }
                     }
                 }
+                board.make_move_simple(*mv);
             }
-            board.make_move_simple(*mv);
-        }
-    });
+        });
+        kept_per_file.push(kept - kept_before);
+    }
 
     println!("games            {games}");
     println!("positions        {positions}");
@@ -138,6 +143,12 @@ fn stats(paths: &[String]) {
     println!("  {:?}", bucket_hist);
     println!("kept positions by piece count (2..=32):");
     println!("  {:?}", &piece_hist[2..]);
+    // One line per file, for scripts that train on a subset of the files.
+    if paths.len() > 1 {
+        for (path, kept) in paths.iter().zip(&kept_per_file) {
+            println!("FILE {kept} {path}");
+        }
+    }
 }
 
 fn fit_scale(paths: &[String]) {
