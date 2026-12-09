@@ -11,6 +11,8 @@
 //!   inspect eval-raw <raw.bin> <scale>   the same through the float weights
 //!   inspect compare <raw.bin> <net.nnue> <file.vf>   quantisation error of the
 //!                                    integer network over a dataset's positions
+//!   inspect loss <net.nnue> <wdl> <file.vf>...   the training loss of the
+//!                                    integer network on data it was not trained on
 
 use std::{
     fs::File,
@@ -285,6 +287,54 @@ fn compare(raw: &str, nnue: &str, data: &str) {
     );
 }
 
+/// The trainer's loss, computed with the integer network on held-out files: the
+/// number to compare between two networks trained on the same data, and the
+/// one that shows a network memorising its training set.
+fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
+    const MAX_POSITIONS: usize = 200_000;
+    let quant = QuantNet::from_bytes(&std::fs::read(nnue).unwrap()).unwrap_or_else(|e| panic!("{nnue}: {e}"));
+    let scale = f64::from(quant.eval_scale);
+    let sigmoid = |cp: f64| 1.0 / (1.0 + (-cp / scale).exp());
+
+    // Squared error against the blended target, the search score alone and the
+    // game result alone; then the same for a predictor that always says 0.5.
+    let (mut network, mut even) = ([0.0f64; 3], [0.0f64; 3]);
+    let (mut count, mut abs_error) = (0usize, 0.0f64);
+    for_each_game(paths, |game| {
+        if count >= MAX_POSITIONS {
+            return;
+        }
+        let wdl = wdl_value(game);
+        let (mut board, _, _, _) = game.initial_position.unpack();
+        for (mv, score) in &game.moves {
+            if should_keep(&board, *mv, score.get(), wdl) {
+                let fen = board.to_string();
+                let white = fen.split(' ').nth(1) == Some("w");
+                let score = if white { f64::from(score.get()) } else { -f64::from(score.get()) };
+                let result = if white { f64::from(wdl) } else { 1.0 - f64::from(wdl) };
+                let eval = f64::from(quant.evaluate(&board_from_fen(&fen).unwrap()));
+
+                let targets = [wdl_weight * result + (1.0 - wdl_weight) * sigmoid(score), sigmoid(score), result];
+                for (i, target) in targets.into_iter().enumerate() {
+                    network[i] += (sigmoid(eval) - target).powi(2);
+                    even[i] += (0.5 - target).powi(2);
+                }
+                abs_error += (eval.clamp(-2000.0, 2000.0) - score.clamp(-2000.0, 2000.0)).abs();
+                count += 1;
+            }
+            board.make_move_simple(*mv);
+        }
+    });
+    assert!(count > 0, "no positions passed the filter");
+
+    let n = count as f64;
+    println!("positions            {count}");
+    println!("loss (wdl {wdl_weight})       {:.5}   (always-0.5 predictor: {:.5})", network[0] / n, even[0] / n);
+    println!("  against the score  {:.5}   ({:.5})", network[1] / n, even[1] / n);
+    println!("  against the result {:.5}   ({:.5})", network[2] / n, even[2] / n);
+    println!("mean |eval - score|  {:.1} cp (both clamped to 2000)", abs_error / n);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -295,11 +345,12 @@ fn main() {
         Some("eval") if args.len() == 2 => eval(&args[1]),
         Some("eval-raw") if args.len() == 3 => eval_raw(&args[1], args[2].parse().expect("scale")),
         Some("compare") if args.len() == 4 => compare(&args[1], &args[2], &args[3]),
+        Some("loss") if args.len() > 3 => loss(&args[1], args[2].parse().expect("wdl"), &args[3..]),
         _ => {
             eprintln!(
                 "usage: inspect stats <file.vf>... | fit-scale <file.vf>... | dump <file.vf> <n> | features < fens \
                  | eval <net.nnue> [< fens] | eval-raw <raw.bin> <scale> [< fens] \
-                 | compare <raw.bin> <net.nnue> <file.vf>"
+                 | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>..."
             );
             std::process::exit(2);
         }
