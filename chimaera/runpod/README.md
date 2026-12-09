@@ -7,10 +7,15 @@ same; `colab/README.md` describes them. Only how the machine is rented, reached
 and released differs (`runpod/backend.sh`).
 
 ```bash
-runpod/train.sh --gpu "NVIDIA GeForce RTX 4090" \
+runpod/train.sh --gpu "NVIDIA RTX A6000,NVIDIA GeForce RTX 4090" \
     --data data/gen0 --holdout-list data/holdout.txt --name thrawn-nn-3 --out nets \
     --scale 268 --epochs 3 -- --batch-size 2048 --wdl 0.1
 ```
+
+`--gpu` takes one GPU type id or several separated by commas, tried in that
+order: the stock of a type on Secure Cloud comes and goes within minutes, and
+the cheaper cards are often out. The pod costs what the type that was granted
+costs, so list only types whose price is acceptable.
 
 ## Once
 
@@ -45,7 +50,8 @@ keeping is downloaded while the run goes.
   pod exists and is billed: it is looked up by the run's name and removed.
 - The pod removes itself `RUNPOD_MAX_HOURS` hours after it started (default 6)
   if nothing else has, so a laptop that falls asleep cannot leave it running.
-  Raise the variable for a longer run.
+  Raise the variable for a longer run. A pod has `runpodctl` and an API key
+  of its own for this; the script says so if one of them is missing.
 - A removal that fails is printed in capitals with the command to run by hand.
 
 After a run, `runpodctl pod list --all` should show nothing left of it.
@@ -56,7 +62,7 @@ After a run, `runpodctl pod list --all` should show nothing left of it.
 |---|---|---|
 | `RUNPOD_TEMPLATE` | `runpod-torch-v280` | Runpod's PyTorch template: a CUDA 12.8 development image with sshd. bullet links against the CUDA toolkit, which a runtime-only image lacks. |
 | `RUNPOD_DISK_GB` | 60 | container disk; a dataset of 300 million positions takes about 7 GB unpacked |
-| `RUNPOD_MAX_HOURS` | 6 | the pod's own deadline |
+| `RUNPOD_MAX_HOURS` | 6 | the pod's own deadline (`RUNPOD_DEADLINE_SECONDS` gives it in seconds) |
 
 `--gpu-wait MINUTES` retries the creation every five minutes when the GPU type
 is out of stock. Secure Cloud is the CLI's default and is what this uses.

@@ -15,6 +15,7 @@ DEFAULT_GPU=""
 RUNPOD_TEMPLATE=${RUNPOD_TEMPLATE:-runpod-torch-v280}
 RUNPOD_DISK_GB=${RUNPOD_DISK_GB:-60}
 RUNPOD_MAX_HOURS=${RUNPOD_MAX_HOURS:-6}
+RUNPOD_DEADLINE_SECONDS=${RUNPOD_DEADLINE_SECONDS:-$(( RUNPOD_MAX_HOURS * 3600 ))}
 POD_NAME="$SESSION-$(date +%m%d-%H%M%S)"
 POD="" POD_HOST="" POD_PORT="" POD_KEY=""
 
@@ -57,44 +58,72 @@ vm_start() {
     command -v runpodctl > /dev/null || { echo "runpodctl is not installed (runpod/README.md)" >&2; return 1; }
     runpodctl user > /dev/null 2>&1 || { echo "runpodctl has no working API key: run 'runpodctl doctor'" >&2; return 1; }
 
-    local wait_until=$(( $(date +%s) + GPU_WAIT * 60 )) created info
-    while :; do
-        echo "creating pod $POD_NAME: $GPU, template $RUNPOD_TEMPLATE, $RUNPOD_DISK_GB GB disk"
-        if created=$(runpodctl pod create --name "$POD_NAME" --template-id "$RUNPOD_TEMPLATE" --gpu-id "$GPU" \
-                --min-cuda-version 12.8 --container-disk-in-gb "$RUNPOD_DISK_GB" --ports "22/tcp" \
-                --wait --wait-timeout 15m 2> "$STAGE/pod-create.err"); then
-            POD=$(printf '%s' "$created" | json_field id)
-            [ -z "$POD" ] || break
-            echo "pod create printed no id:" >&2
-            printf '%s\n' "$created" >&2
-        else
-            cat "$STAGE/pod-create.err" >&2
-        fi
-        # A pod that was scheduled but never answered is billed all the same.
-        vm_stop
+    # --gpu takes one GPU type or several, separated by commas and tried in
+    # that order: stock of a type comes and goes within minutes.
+    local wait_until=$(( $(date +%s) + GPU_WAIT * 60 )) created info choices choice rate attempt root
+    IFS=',' read -r -a choices <<< "$GPU"
+    while [ -z "$POD" ]; do
+        for choice in "${choices[@]}"; do
+            echo "creating pod $POD_NAME: $choice, template $RUNPOD_TEMPLATE, $RUNPOD_DISK_GB GB disk"
+            if created=$(runpodctl pod create --name "$POD_NAME" --template-id "$RUNPOD_TEMPLATE" \
+                    --gpu-id "$choice" --cloud-type SECURE --min-cuda-version 12.8 \
+                    --container-disk-in-gb "$RUNPOD_DISK_GB" --ports "22/tcp" \
+                    --wait --wait-timeout 15m 2> "$STAGE/pod-create.err"); then
+                POD=$(printf '%s' "$created" | json_field id)
+                if [ -n "$POD" ]; then
+                    rate=$(printf '%s' "$created" | json_field cost)
+                    [ -n "$rate" ] || rate=$(printf '%s' "$created" | json_field costPerHr)
+                    echo "pod $POD: $choice${rate:+, $rate USD an hour as the API reports it}"
+                    break
+                fi
+                echo "pod create printed no id:" >&2
+                printf '%s\n' "$created" >&2
+            else
+                cat "$STAGE/pod-create.err" >&2
+            fi
+            # A pod that was scheduled but never answered is billed all the same.
+            vm_stop
+        done
+        [ -z "$POD" ] || break
         if [ "$(date +%s)" -ge "$wait_until" ]; then
-            echo "no $GPU pod" >&2
+            echo "no pod of: $GPU" >&2
             return 1
         fi
-        echo "no $GPU pod at $(date +%H:%M); trying again in five minutes"
+        echo "none of these at $(date +%H:%M); trying again in five minutes"
         sleep 300
     done
 
-    info=$(runpodctl ssh info "$POD") || return 1
+    # `ssh info` answers on stdout with exit 0 both when the pod can be reached
+    # and when it cannot yet ({"error": "pod not ready..."}).
+    for attempt in 1 2 3 4 5 6; do
+        if ! info=$(runpodctl ssh info "$POD" 2> "$STAGE/ssh-info.err"); then
+            cat "$STAGE/ssh-info.err" >&2
+            return 1
+        fi
+        [ -n "$(printf '%s' "$info" | json_field error)" ] || break
+        if [ "$attempt" -eq 6 ]; then
+            echo "no ssh address for pod $POD:" >&2
+            printf '%s\n' "$info" >&2
+            return 1
+        fi
+        sleep 10
+    done
     POD_HOST=$(printf '%s' "$info" | json_field ip)
     POD_PORT=$(printf '%s' "$info" | json_field port)
-    # The private key the CLI would use: named in ssh_key, or after -i in ssh_command.
+    # The private key the CLI would use: among the values of ssh_key, or after
+    # -i in ssh_command, or where `runpodctl doctor` puts it.
     POD_KEY=$(printf '%s' "$info" | python3 -c '
 import json, os, re, sys
 try:
     info = json.load(sys.stdin)
 except Exception:
-    sys.exit(0)
+    info = {}
 key = info.get("ssh_key")
 candidates = [str(value) for value in key.values()] if isinstance(key, dict) else [str(key or "")]
 found = re.search(r"-i\s+(\"[^\"]+\"|\S+)", str(info.get("ssh_command", "")))
 if found:
     candidates.append(found.group(1).strip("\""))
+candidates.append("~/.runpod/ssh/runpodctl-ssh-key")
 for path in candidates:
     path = os.path.expanduser(path)
     if os.path.isfile(path) and not path.endswith(".pub"):
@@ -105,10 +134,10 @@ for path in candidates:
         printf '%s\n' "$info" >&2
         return 1
     fi
+    [ -z "$(printf '%s' "$info" | json_field setup)" ] || echo "runpodctl says the local ssh key needs fixing: run 'runpodctl doctor'" >&2
     echo "pod $POD at $POD_HOST:$POD_PORT"
 
     # sshd can answer before the account's key is in place: allow it a minute.
-    local attempt root
     root=$(printf '%q' "$REMOTE")
     for attempt in 1 2 3 4 5 6; do
         if pod_ssh 60 "mkdir -p $root" < /dev/null; then break; fi
@@ -126,11 +155,17 @@ for path in candidates:
     if pod_ssh 60 "cat > $root/deadline.sh; setsid bash $root/deadline.sh > /dev/null 2>&1 < /dev/null &" <<EOF
 source /etc/rp_environment 2> /dev/null
 [ -n "\${RUNPOD_API_KEY:-}" ] || export RUNPOD_API_KEY=\$(tr '\\0' '\\n' < /proc/1/environ | sed -n 's/^RUNPOD_API_KEY=//p')
-sleep $(( RUNPOD_MAX_HOURS * 3600 ))
+command -v runpodctl > /dev/null && [ -n "\${RUNPOD_API_KEY:-}" ] || echo "no runpodctl or no key in the pod" > $root/deadline.failed
+sleep $RUNPOD_DEADLINE_SECONDS
 runpodctl pod remove $POD || runpodctl remove pod $POD || runpodctl pod stop $POD || runpodctl stop pod $POD
 EOF
     then
-        echo "the pod removes itself after $RUNPOD_MAX_HOURS hours if this script has not"
+        sleep 2
+        if pod_ssh 60 "test -e $root/deadline.failed" < /dev/null; then
+            echo "the pod cannot remove itself (no runpodctl or no key in it): it relies on this script" >&2
+        else
+            echo "the pod removes itself after $RUNPOD_DEADLINE_SECONDS seconds if this script has not"
+        fi
     else
         echo "could not set the pod's own deadline: it relies on this script to be removed" >&2
     fi

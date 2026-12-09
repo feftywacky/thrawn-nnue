@@ -55,7 +55,17 @@ def setting(name, default):
 
 
 def tool_environment():
-    return dict(os.environ, PATH=f"{CARGO_BIN}:{os.environ['PATH']}", CUDA_PATH=str(CUDA))
+    environment = dict(os.environ, PATH=f"{CARGO_BIN}:{os.environ['PATH']}", CUDA_PATH=str(CUDA))
+    # A CUDA image names these directories in its own environment, which an
+    # ssh session into the container does not inherit. The stubs directory
+    # holds the libcuda.so the linker wants (the driver ships libcuda.so.1
+    # only); it is for linking alone, never for running.
+    def extended(name, directories):
+        present = [str(path) for path in directories if path.exists()]
+        return os.pathsep.join(filter(None, [environment.get(name, ""), *present]))
+    environment["LIBRARY_PATH"] = extended("LIBRARY_PATH", [CUDA / "lib64" / "stubs", CUDA / "lib64"])
+    environment["LD_LIBRARY_PATH"] = extended("LD_LIBRARY_PATH", [CUDA / "lib64"])
+    return environment
 
 
 def data_files(only="", skip=""):

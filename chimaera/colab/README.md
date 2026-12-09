@@ -140,13 +140,19 @@ Measured in December 2026:
   268, 7,417 positions of 83 rescored games, hash kept between moves as in
   datagen):
 
-  | label | error | mean difference when the 5000-node score is under 300 cp |
-  |---|---|---|
-  | static evaluation | 0.0043 | 49 cp |
-  | 100 nodes | 0.0114 | 78 cp |
-  | 200 nodes | 0.0057 | 52 cp |
-  | 400 nodes | 0.0033 | 39 cp |
-  | 2000 nodes | 0.0010 | 21 cp |
+  | label | error | mean difference when the 5000-node score is under 300 cp | depth the search reaches |
+  |---|---|---|---|
+  | static evaluation | 0.0043 | 49 cp | none |
+  | 100 nodes | 0.0114 | 78 cp | |
+  | 200 nodes | 0.0057 | 52 cp | |
+  | 400 nodes | 0.0033 | 39 cp | 6 (5 to 7) |
+  | 2000 nodes | 0.0010 | 21 cp | 9 (8 to 10) |
+  | 5000 nodes | (the reference) | | 10 (9 to 14) |
+
+  The depths are the median and the 10th to 90th percentile of the last
+  completed iteration over 16,316, 1,539 and 817 searches of self-play with
+  the workers' options (16 MB hash, kept between the moves of a game). The
+  node limit is soft, so a search ends with the iteration that passes it.
 
   A search of one or two hundred nodes is a worse label than no search at
   all: it picks, among noisy evaluations, the ones that flatter the side to
