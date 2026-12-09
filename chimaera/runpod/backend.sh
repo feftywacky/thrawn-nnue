@@ -98,17 +98,22 @@ vm_start() {
 
     # `ssh info` answers on stdout with exit 0 both when the pod can be reached
     # and when it cannot yet ({"error": "pod not ready..."}).
-    # The image pull alone can take several minutes: ten minutes of asking.
-    for attempt in $(seq 60); do
+    # A host that has never run the image pulls all of it first, which has
+    # taken over twenty minutes: RUNPOD_BOOT_MINUTES (default 30) of asking.
+    local boot_attempts=$(( ${RUNPOD_BOOT_MINUTES:-30} * 6 ))
+    for attempt in $(seq "$boot_attempts"); do
         if ! info=$(runpodctl ssh info "$POD" 2> "$STAGE/ssh-info.err"); then
             cat "$STAGE/ssh-info.err" >&2
             return 1
         fi
         [ -n "$(printf '%s' "$info" | json_field error)" ] || break
-        if [ "$attempt" -eq 60 ]; then
+        if [ "$attempt" -eq "$boot_attempts" ]; then
             echo "no ssh address for pod $POD:" >&2
             printf '%s\n' "$info" >&2
             return 1
+        fi
+        if [ $(( attempt % 12 )) -eq 0 ]; then
+            echo "$(date '+%H:%M') pod $POD not up yet: $(runpodctl pod logs "$POD" --since 3m --source system 2> /dev/null | tail -n 1 | cut -c 1-200)"
         fi
         sleep 10
     done
