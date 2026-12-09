@@ -212,9 +212,30 @@ done
 trap 'colab_call 120 stop -s "$SESSION" || true; rm -rf "$STAGE"' EXIT
 
 colab_call 900 upload -s "$SESSION" "$STAGE/chimaera-src.tar.gz" /content/chimaera-src.tar.gz
+# Three uploads side by side move 1.7 times as much as one after another
+# (210 MB in 19 s against 70 MB in 11 s), and the GPU waits for all of them.
+upload_part() {
+    if retry 3 colab_call 1800 upload -s "$SESSION" "$1" "/content/data-$(basename "$1")" > "$1.log" 2>&1; then
+        echo "uploaded $(basename "$1")"
+    else
+        tail -n 2 "$1.log" >&2
+        touch "$STAGE/upload-failed"
+    fi
+}
+SIDE_BY_SIDE=0
 for part in "$STAGE"/part-*.tar.gz; do
-    retry 3 colab_call 1800 upload -s "$SESSION" "$part" "/content/data-$(basename "$part")"
+    upload_part "$part" &
+    SIDE_BY_SIDE=$(( SIDE_BY_SIDE + 1 ))
+    if [ "$SIDE_BY_SIDE" -eq 3 ]; then
+        wait
+        SIDE_BY_SIDE=0
+    fi
 done
+wait
+if [ -e "$STAGE/upload-failed" ]; then
+    echo "a part of the data did not reach the VM" >&2
+    exit 1
+fi
 if [ "$HELD" -gt 0 ]; then
     retry 2 colab_call 900 upload -s "$SESSION" "$STAGE/holdout.tar" /content/holdout.tar
 fi
