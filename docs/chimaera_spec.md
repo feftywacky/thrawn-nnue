@@ -393,6 +393,15 @@ Results so far:
 December 2026, on generation-0 data (Thrawn self-play at 2000 nodes plus
 rescored CCRL games, labelled by the previous network).
 
+A warning that applies to every loss below. The first self-play run repeated
+its games (a seeding bug, since fixed): the 1.09 million training positions
+held about 0.6 million distinct ones, with 1,569 self-play games present
+fourteen times each. The losses are therefore measured on the one part of the
+hold-out that shares no game with the training files: 17,804 positions from
+200 rescored CCRL games, all of them draws. That is a small and unrepresentative
+sample. The rankings below held on it and on the contaminated hold-out alike,
+but treat the sizes of the differences as rough.
+
 **Speed in a real search.** `bench`, one thread, AMD EPYC 7B12 (AVX2), every
 engine on the same machine; evaluation time measured with one timer around
 `nnue_evaluate`. Networks trained on 1.09 million positions.
@@ -415,21 +424,28 @@ schedule (batch 1024, 60 epochs):
 
 | network | held-out loss | |
 |---|---|---|
-| complete | 0.00227 | |
-| no tension | 0.00233 | +2.6% |
-| no encoder | 0.00232 | +2.2% |
-| piece-square block only | 0.00237 | +4.4% |
+| complete | 0.00845 | |
+| no tension | 0.00868 | +2.7% |
+| no encoder | 0.00865 | +2.4% |
+| piece-square block only | 0.00885 | +4.7% |
 
 For scale: halving the batch size at the same number of steps took the
-complete network from 0.00217 to 0.00198, and going from 512 to 768 wide was
-worth about 10%.
+complete network from 0.00807 to 0.00739, and going from 512 to 768 wide was
+worth about 11%.
 
 On this evidence the two new blocks are real but small improvements that cost
-more evaluation time than they return: tension about 14% of it for 2.6%,
-the encoder about 21% for 2.2%. Three cautions before reading that as final.
-The data is tiny, a million positions. The loss is measured on quiet positions
-only (the training filter drops positions whose best move is a capture), which
-is where tension has least to say. And loss is not Elo: only games decide.
+more evaluation time than they return: tension about 14% of it for 2.7%,
+the encoder about 21% for 2.4%. Three cautions before reading that as final.
+The data is tiny, 0.6 million distinct positions. The loss is measured on quiet
+positions only (the training filter drops positions whose best move is a
+capture), which is where tension has least to say. And loss is not Elo: only
+games decide.
+
+**Against the previous network.** On the same 17,804 positions the previous
+network's static evaluation is 40 cp away from the search score on average;
+the best Chimaera network trained so far is 53 cp away. With this little data
+the new network has not caught up with the one that labelled its data, and it
+should not be expected to: the previous network was trained on far more.
 
 ## Training
 
@@ -458,11 +474,14 @@ out, and reports each network's loss on them.
 - The tension block starts at zero, so training begins as a plain piece-square
   network and learns tension as a correction.
 - **Schedule.** With little data the number of gradient steps matters more than
-  anything else tried. On 1.09 million positions the held-out loss fell from
-  0.0041 (batch 16384, 12 epochs, 800 steps) to 0.0020 (batch 512, 60 epochs,
-  128 thousand steps) and was still falling; at equal steps the smaller batch
-  was better. Re-check this on every larger dataset: the best batch size and
-  epoch count will move up with it.
+  anything else tried. On the first dataset the held-out loss fell from 0.0148
+  (batch 16384, 12 epochs, 800 steps) to 0.0074 (batch 512, 60 epochs, 128
+  thousand steps) and was still falling; at equal steps the smaller batch was
+  better. Re-check this on every larger dataset: the best batch size and epoch
+  count will move up with it.
+- **Repeated games.** Look at the `repeated` lines of `inspect stats` before
+  training, and keep whole games, not positions, out of the hold-out. See
+  `chimaera/colab/README.md`.
 
 `train` writes `<out>/<name>.nnue`, ready to embed:
 
