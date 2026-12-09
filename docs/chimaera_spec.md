@@ -212,8 +212,8 @@ what is exported), `pk2w` to ±1.97 and everything else to bullet's default
 
 ## File format
 
-Little-endian. A 64-byte header, then the tensors in this order, then zero
-padding to a multiple of 64 bytes. Every tensor starts on a 64-byte boundary,
+Little-endian. A 64-byte header, then the tensors in this order, then padding
+to a multiple of 64 bytes (bullet fills it with its own name; readers ignore it). Every tensor starts on a 64-byte boundary,
 so a 64-byte-aligned copy of the file can be used in place.
 
 ```
