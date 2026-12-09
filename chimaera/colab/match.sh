@@ -50,6 +50,7 @@ done
 
 mkdir -p "$OUT"
 STAGE=$(mktemp -d)
+trap 'rm -rf "$STAGE"' EXIT
 git -C "$ENGINE" archive --format=tar.gz --prefix=new/ -o "$STAGE/new-src.tar.gz" "$NEW"
 git -C "$ENGINE" archive --format=tar.gz --prefix=base/ -o "$STAGE/base-src.tar.gz" "$BASE"
 
@@ -59,7 +60,7 @@ job() {  # job <action> <seconds without output allowed>
 }
 
 colab_call 600 new -s "$SESSION"
-trap 'colab_call 120 stop -s "$SESSION" || true' EXIT
+trap 'colab_call 120 stop -s "$SESSION" || true; rm -rf "$STAGE"' EXIT
 
 colab_call 900 upload -s "$SESSION" "$STAGE/new-src.tar.gz" /content/new-src.tar.gz
 colab_call 900 upload -s "$SESSION" "$STAGE/base-src.tar.gz" /content/base-src.tar.gz

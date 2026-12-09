@@ -174,7 +174,9 @@ Measured in December 2026:
   1 GB of files. Generation 0 ran that way for most of a day.
 
 - **One CPU session and one GPU session** run side by side. A second CPU
-  session starts but is reclaimed within twenty minutes.
+  session starts but is reclaimed within twenty minutes, which is enough for a
+  short match: `match.sh` built fastchess and both engines and played 24 games
+  at 2+0.02 in seven minutes on a second session while datagen kept the first.
 - **GPU VM**: a T4 trains this network at 850 thousand positions per second
   with a batch of 16384 and 560 thousand with 2048, which is the batch to use
   until the data runs to hundreds of millions of positions (see the spec).
