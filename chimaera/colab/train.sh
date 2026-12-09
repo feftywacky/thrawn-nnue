@@ -96,16 +96,31 @@ for file in $(cd "$DATA" && ls *.vf | sort); do
         if [ $(( KEPT_INDEX % SUBSAMPLE )) -eq 0 ]; then echo "$file" >> "$STAGE/train.list"; fi
     fi
 done
-# One archive instead of one upload per chunk: a dataset is hundreds of files.
-# COPYFILE_DISABLE keeps macOS tar from adding a "._name" companion per file.
+# Archives instead of one upload per chunk: a dataset is hundreds of files.
+# An upload of 100 MB is refused (75 MB went through), so the data travels in
+# parts of about 50 MB. COPYFILE_DISABLE keeps macOS tar from adding a
+# "._name" companion per file.
 export COPYFILE_DISABLE=1
-tar -cf "$STAGE/data.tar" -C "$DATA" -T "$STAGE/train.list"
+PART=0 PART_BYTES=0 PART_LIMIT=50000000
+: > "$STAGE/part-000.list"
+while read -r file; do
+    SIZE=$(wc -c < "$DATA/$file" | tr -d ' ')
+    if [ "$PART_BYTES" -gt 0 ] && [ $(( PART_BYTES + SIZE )) -gt "$PART_LIMIT" ]; then
+        PART=$(( PART + 1 )) PART_BYTES=0
+        : > "$STAGE/part-$(printf '%03d' "$PART").list"
+    fi
+    echo "$file" >> "$STAGE/part-$(printf '%03d' "$PART").list"
+    PART_BYTES=$(( PART_BYTES + SIZE ))
+done < "$STAGE/train.list"
+for list in "$STAGE"/part-*.list; do
+    tar -cf "${list%.list}.tar" -C "$DATA" -T "$list"
+done
 HELD=$(wc -l < "$STAGE/holdout.list" | tr -d ' ')
 if [ "$HELD" -gt 0 ]; then
     tar -cf "$STAGE/holdout.tar" -C "$DATA" -T "$STAGE/holdout.list"
     cp "$STAGE/holdout.list" "$OUT/$NAME.holdout.txt"
 fi
-echo "training on $(wc -l < "$STAGE/train.list" | tr -d ' ') files, holding out $HELD"
+echo "training on $(wc -l < "$STAGE/train.list" | tr -d ' ') files in $(( PART + 1 )) uploads, holding out $HELD"
 
 job() {  # job <action> <seconds without output allowed> [extra --env ...]
     local action=$1 quiet=$2
@@ -118,7 +133,9 @@ colab_call 600 new -s "$SESSION" --gpu "$GPU"
 trap 'colab_call 120 stop -s "$SESSION" || true' EXIT
 
 colab_call 900 upload -s "$SESSION" "$STAGE/chimaera-src.tar.gz" /content/chimaera-src.tar.gz
-retry 2 colab_call 3600 upload -s "$SESSION" "$STAGE/data.tar" /content/data.tar
+for part in "$STAGE"/part-*.tar; do
+    retry 3 colab_call 1800 upload -s "$SESSION" "$part" "/content/data-$(basename "$part")"
+done
 if [ "$HELD" -gt 0 ]; then
     retry 2 colab_call 900 upload -s "$SESSION" "$STAGE/holdout.tar" /content/holdout.tar
 fi
