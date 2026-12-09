@@ -41,7 +41,8 @@ echo "$(date '+%H:%M') trainer built"
 
 # Download and training run detached on the pod, so a lost connection here
 # costs nothing but a poll.
-pod_ssh 120 "cat > $REMOTE/run.sh && cd $REMOTE && setsid nohup bash run.sh > run.log 2>&1 < /dev/null & sleep 1; echo started" <<REMOTE_SCRIPT || exit 1
+# (Two calls: a backgrounded list reads /dev/null, not the script on stdin.)
+pod_ssh 120 "cat > $REMOTE/run.sh; test -s $REMOTE/run.sh" <<REMOTE_SCRIPT || exit 1
 export PATH=\$HOME/.cargo/bin:\$PATH CUDA_PATH=/usr/local/cuda
 export LD_LIBRARY_PATH=/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-}
 cd $REMOTE
@@ -54,6 +55,7 @@ chimaera/target/release/train --data data/data.binpack --out checkpoints --name 
     --superbatches $SUPERBATCHES --batches 1024 --batch-size 16384 $EXTRA > train.log 2>&1
 echo \$? > EXIT
 REMOTE_SCRIPT
+pod_ssh 120 "cd $REMOTE && (setsid nohup bash run.sh > run.log 2>&1 < /dev/null &); sleep 1; echo started" || exit 1
 
 report() {
     pod_ssh 60 "cd $REMOTE; cat run.log; sed 's/\x1b\[[0-9;]*m//g' train.log 2> /dev/null | tr '\r' '\n' | grep -a 'running loss\|panicked\|rror\|Wrote' | tail -n 2 | cut -c 40-200; \
