@@ -151,6 +151,29 @@ fn stats(paths: &[String]) {
     }
 }
 
+/// Positions the filter keeps, per file and in total, and nothing else: the
+/// pass a training run needs to know how long an epoch is. Several times
+/// faster than `stats`, which also checks every move for legality.
+fn count(paths: &[String]) {
+    let mut total = 0u64;
+    for path in paths {
+        let mut kept = 0u64;
+        for_each_game(std::slice::from_ref(path), |game| {
+            let wdl = wdl_value(game);
+            let (mut board, _, _, _) = game.initial_position.unpack();
+            for (mv, score) in &game.moves {
+                if should_keep(&board, *mv, score.get(), wdl) {
+                    kept += 1;
+                }
+                board.make_move_simple(*mv);
+            }
+        });
+        println!("FILE {kept} {path}");
+        total += kept;
+    }
+    println!("KEPT {total}");
+}
+
 fn fit_scale(paths: &[String]) {
     // (white-relative score, white-relative result) of every kept position.
     let mut samples: Vec<(f32, f32)> = Vec::new();
@@ -406,6 +429,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("stats") if args.len() > 1 => stats(&args[1..]),
+        Some("count") if args.len() > 1 => count(&args[1..]),
         Some("dedup") if args.len() > 2 => dedup(&args[1], &args[2..]),
         Some("fit-scale") if args.len() > 1 => fit_scale(&args[1..]),
         Some("dump") if args.len() == 3 => dump(&args[1], args[2].parse().expect("count")),
@@ -416,7 +440,8 @@ fn main() {
         Some("loss") if args.len() > 3 => loss(&args[1], args[2].parse().expect("wdl"), &args[3..]),
         _ => {
             eprintln!(
-                "usage: inspect stats <file.vf>... | dedup <out.vf> <file.vf>... | fit-scale <file.vf>... \
+                "usage: inspect stats <file.vf>... | count <file.vf>... | dedup <out.vf> <file.vf>... \
+                 | fit-scale <file.vf>... \
                  | dump <file.vf> <n> | features < fens \
                  | eval <net.nnue> [< fens] | eval-raw <raw.bin> <scale> [< fens] \
                  | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>..."
