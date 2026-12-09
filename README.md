@@ -2,6 +2,15 @@
 
 `thrawn-nnue` is an NNUE trainer, exporter, and dataset inspection tool for [Thrawn](https://github.com/feftywacky/thrawn).
 
+> **Chimaera.** Thrawn's current network architecture is trained from the
+> engine's own self-play data with the [bullet](https://github.com/jw1912/bullet)-based
+> crate in [`chimaera/`](chimaera). [`docs/chimaera_spec.md`](docs/chimaera_spec.md)
+> is the architecture and file-format contract with the engine, and
+> [`chimaera/colab/`](chimaera/colab) runs data generation and training on
+> Colab. The PyTorch pipeline described below produced `thrawn-nn-2` and
+> earlier networks, which use a different architecture
+> ([`docs/nnue_spec.md`](docs/nnue_spec.md)).
+
 - Python training/export pipeline built on PyTorch
 - Native C++ bridge for reading `.binpack` datasets efficiently
 

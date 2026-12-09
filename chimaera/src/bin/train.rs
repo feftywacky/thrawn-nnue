@@ -27,7 +27,7 @@ use chimaera::{
     arch::*,
     data::should_keep,
     features::{Board, map_features, tension},
-    net::{self, L1_CRELU_ONE, L1_ONE, L1_SQR_ONE, PK_SQR_ONE},
+    net::{self, L1_CRELU_ONE, L1_ONE, L1_SQR_ONE, PK2_SCALE},
 };
 
 struct Config {
@@ -113,6 +113,9 @@ fn usage(error: &str) -> ! {
     exit(2)
 }
 
+// The model below adds the tension block to the whole first half.
+const _: () = assert!(TEN_WIDTH == HALF);
+
 type Sparse = bullet_trainer::model::SparseInput;
 type Dense = bullet_trainer::model::DenseInput<f32>;
 type Inputs = (((((((Sparse, Sparse), Sparse), Sparse), Sparse), Sparse), Sparse), Dense);
@@ -124,7 +127,9 @@ fn fill(slice: &mut [i32], count: usize) {
 fn make_mapper(inputs: &ModelInputs<Inputs>, scale: f32, wdl: f32) -> ModelInputsMapper<ChessBoard> {
     ModelInputsMapper::build(
         inputs,
-        move |pos: &ChessBoard, _step: Step, (((((((stm_kps, ntm_kps), stm_ten), ntm_ten), stm_pk), ntm_pk), bucket), target)| {
+        move |pos: &ChessBoard,
+              _step: Step,
+              (((((((stm_kps, ntm_kps), stm_ten), ntm_ten), stm_pk), ntm_pk), bucket), target)| {
             let board = Board::from_chessboard(pos);
             let planes = tension(&board);
 
@@ -194,13 +199,10 @@ fn saved_format(config: &Config) -> Vec<SavedFormat> {
         SavedFormat::id("tenw").round().quantise::<i16>(QA as i16),
         SavedFormat::id("pk1w").round().quantise::<i16>(QA as i16),
         SavedFormat::id("pk1b").round().quantise::<i16>(QA as i16),
-        // Encoder output must land on the accumulator scale QA after `>> 12`,
-        // while its input "one" is PK_SQR_ONE rather than QA.
-        SavedFormat::id("pk2w")
-            .transform(|_, values| scale_all(values, f64::from(QA) / PK_SQR_ONE))
-            .round()
-            .quantise::<i16>(Q_PK2 as i16),
-        SavedFormat::id("pk2b").round().quantise::<i32>(QA * Q_PK2),
+        // Encoder output must land on the accumulator scale QA after
+        // `>> PK_OUT_SHIFT`, while its input "one" is PK_SQR_ONE rather than QA.
+        SavedFormat::id("pk2w").transform(|_, values| scale_all(values, PK2_SCALE / 64.0)).round().quantise::<i8>(64),
+        SavedFormat::id("pk2b").round().quantise::<i32>(QA << PK_OUT_SHIFT),
         SavedFormat::id("l1w").round().quantise::<i8>(Q1 as i16),
         SavedFormat::id("l1b").transform(|_, values| scale_all(values, L1_ONE / 8128.0)).round().quantise::<i32>(8128),
         // Inputs [0, L1) are crelu(l1) and [L1, 2 L1) are l1^2; their integer
@@ -248,10 +250,11 @@ fn main() {
             l0.init_with_effective_input_size(KPS_MAX_ACTIVE);
             l0.weights = l0.weights + l0f.repeat(KING_BUCKETS);
 
-            // Tension block: starts at zero, as a correction on top of piece-square.
-            let ten = builder.new_weights("tenw", (ACC, TEN_INPUTS), InitSettings::Zeroed);
+            // Tension block: starts at zero, as a correction on top of the
+            // piece-square block, and reaches only the first factor of each pair.
+            let ten = builder.new_weights("tenw", (TEN_WIDTH, TEN_INPUTS), InitSettings::Zeroed);
 
-            // Pawn-king encoder.
+            // Pawn encoder.
             let pk1 = builder.new_affine("pk1", PK_INPUTS, PK_HIDDEN);
             pk1.init_with_effective_input_size(PK_MAX_ACTIVE);
             let pk2 = builder.new_affine("pk2", PK_HIDDEN, HALF);
@@ -260,10 +263,10 @@ fn main() {
             let l2 = builder.new_affine("l2", 2 * L1, OUTPUT_BUCKETS * L2);
             let l3 = builder.new_affine("l3", L2, OUTPUT_BUCKETS);
 
-            let perspective = |kps, tension, pawn_king| {
-                let acc = |start, end| l0.slice(start, end).forward(kps) + ten.slice_rows(start, end).matmul(tension);
-                let gate = pk2.forward(pk1.forward(pawn_king).screlu());
-                acc(0, HALF).crelu() * (acc(HALF, ACC) + gate).crelu()
+            let perspective = |kps, tension, pawns| {
+                let first = l0.slice(0, HALF).forward(kps) + ten.matmul(tension);
+                let second = l0.slice(HALF, ACC).forward(kps) + pk2.forward(pk1.forward(pawns).screlu());
+                first.crelu() * second.crelu()
             };
             let x = perspective(stm_kps, stm_ten, stm_pk).concat(perspective(ntm_kps, ntm_ten, ntm_pk));
 
@@ -290,6 +293,12 @@ fn main() {
     let half_range = AdamWParams { max_weight: 0.99, min_weight: -0.99, ..Default::default() };
     optimiser.set_params_for_weight("l0w", half_range);
     optimiser.set_params_for_weight("l0f", half_range);
+    // The encoder's output weights are exported as int8 at PK2_SCALE.
+    let pk2_range = (127.0 / PK2_SCALE) as f32 - 0.005;
+    optimiser.set_params_for_weight(
+        "pk2w",
+        AdamWParams { max_weight: pk2_range, min_weight: -pk2_range, ..Default::default() },
+    );
 
     if let Some(path) = &config.resume {
         optimiser.load_weights_from_file(&format!("{path}/optimiser_state/weights.bin")).unwrap();
@@ -298,8 +307,12 @@ fn main() {
 
     let format = saved_format(&config);
     let paths: Vec<&str> = config.data.iter().map(String::as_str).collect();
-    let reader =
-        ViriBinpackLoader::new_concat_multiple(&paths, config.buffer_mb, config.threads, ViriFilter::Custom(should_keep));
+    let reader = ViriBinpackLoader::new_concat_multiple(
+        &paths,
+        config.buffer_mb,
+        config.threads,
+        ViriFilter::Custom(should_keep),
+    );
     let mapper = make_mapper(&inputs, config.scale, config.wdl);
 
     fs::create_dir_all(&config.out).unwrap();

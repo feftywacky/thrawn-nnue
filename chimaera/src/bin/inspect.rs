@@ -277,8 +277,12 @@ fn compare(raw: &str, nnue: &str, data: &str) {
     println!("slope          {:.4}   (integer = slope * float + offset)", sxy / sxx);
     println!("mean error     {:+.2} cp", my - mx);
     println!("rms error      {rms:.2} cp");
-    println!("|error| p50 / p95 / max   {:.1} / {:.1} / {:.1} cp",
-        errors[errors.len() / 2].abs(), errors[errors.len() * 95 / 100].abs(), errors[errors.len() - 1].abs());
+    println!(
+        "|error| p50 / p95 / max   {:.1} / {:.1} / {:.1} cp",
+        errors[errors.len() / 2].abs(),
+        errors[errors.len() * 95 / 100].abs(),
+        errors[errors.len() - 1].abs()
+    );
 }
 
 fn main() {

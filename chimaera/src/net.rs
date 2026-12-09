@@ -20,14 +20,17 @@ pub const L1_ONE: f64 = 65025.0 / 512.0 * Q1 as f64; // 8128.125: pairwise outpu
 pub const L1_CLAMP: i32 = 8128;
 pub const L1_CRELU_ONE: f64 = L1_ONE / 8.0; // crelu(l1) >> 3
 pub const L1_SQR_ONE: f64 = L1_ONE * L1_ONE / 65536.0; // l1^2 >> 16
-pub const PK_SQR_ONE: f64 = 65025.0 / 256.0; // encoder screlu: h^2 >> 8
+pub const PK_SQR_ONE: f64 = 65025.0 / 512.0; // encoder screlu: h^2 >> 9, at most 127
+/// Scale of the encoder's int8 output weights: after `>> PK_OUT_SHIFT` the sum
+/// is on the accumulator scale QA.
+pub const PK2_SCALE: f64 = (1u32 << PK_OUT_SHIFT) as f64 * QA as f64 / PK_SQR_ONE; // 64.251
 pub const L2_CLAMP: i32 = 1016 * Q2;
 /// Scale of the final integer output: `cp = out * eval_scale / OUT_ONE`.
 pub const OUT_ONE: i64 = 4_161_600; // L1_CRELU_ONE * Q3, rounded
 
 /// Sizes, in elements, of each tensor in file order.
 pub const N_L0W: usize = KPS_INPUTS * ACC;
-pub const N_TENW: usize = TEN_INPUTS * ACC;
+pub const N_TENW: usize = TEN_INPUTS * TEN_WIDTH;
 pub const N_PK1W: usize = PK_INPUTS * PK_HIDDEN;
 pub const N_PK2W: usize = PK_HIDDEN * HALF;
 pub const N_L1W: usize = ACC * OUTPUT_BUCKETS * L1;
@@ -37,7 +40,8 @@ pub const N_L3W: usize = L2 * OUTPUT_BUCKETS;
 pub fn header(eval_scale: i32, name: &str) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(HEADER_SIZE);
     bytes.extend_from_slice(MAGIC);
-    for value in [VERSION, ACC as u32, KING_BUCKETS as u32, PK_HIDDEN as u32, L1 as u32, L2 as u32, OUTPUT_BUCKETS as u32]
+    for value in
+        [VERSION, ACC as u32, KING_BUCKETS as u32, PK_HIDDEN as u32, L1 as u32, L2 as u32, OUTPUT_BUCKETS as u32]
     {
         bytes.extend_from_slice(&value.to_le_bytes());
     }
@@ -146,7 +150,7 @@ impl FloatNet {
                 acc.iter_mut().zip(row).for_each(|(a, w)| *a += w);
             }
             for &i in &f.ten {
-                let row = &self.tenw[i as usize * ACC..][..ACC];
+                let row = &self.tenw[i as usize * TEN_WIDTH..][..TEN_WIDTH];
                 acc.iter_mut().zip(row).for_each(|(a, w)| *a += w);
             }
 
@@ -211,7 +215,7 @@ pub struct QuantNet {
     tenw: Vec<i16>,
     pk1w: Vec<i16>,
     pk1b: Vec<i16>,
-    pk2w: Vec<i16>,
+    pk2w: Vec<i8>,
     pk2b: Vec<i32>,
     l1w: Vec<i8>,
     l1b: Vec<i32>,
@@ -240,8 +244,15 @@ impl QuantNet {
             return Err("not a Chimaera network (bad magic)".into());
         }
         let dims = r.i32s(8)?;
-        let expected =
-            [VERSION as i32, ACC as i32, KING_BUCKETS as i32, PK_HIDDEN as i32, L1 as i32, L2 as i32, OUTPUT_BUCKETS as i32];
+        let expected = [
+            VERSION as i32,
+            ACC as i32,
+            KING_BUCKETS as i32,
+            PK_HIDDEN as i32,
+            L1 as i32,
+            L2 as i32,
+            OUTPUT_BUCKETS as i32,
+        ];
         if dims[..7] != expected {
             return Err(format!("header {:?} does not match this build {:?}", &dims[..7], expected));
         }
@@ -257,7 +268,7 @@ impl QuantNet {
             tenw: r.i16s(N_TENW)?,
             pk1w: r.i16s(N_PK1W)?,
             pk1b: r.i16s(PK_HIDDEN)?,
-            pk2w: r.i16s(N_PK2W)?,
+            pk2w: r.i8s(N_PK2W)?,
             pk2b: r.i32s(HALF)?,
             l1w: r.i8s(N_L1W)?,
             l1b: r.i32s(OUTPUT_BUCKETS * L1)?,
@@ -284,7 +295,7 @@ impl QuantNet {
                 acc.iter_mut().zip(row).for_each(|(a, w)| *a = a.wrapping_add(*w));
             }
             for &i in &f.ten {
-                let row = &self.tenw[i as usize * ACC..][..ACC];
+                let row = &self.tenw[i as usize * TEN_WIDTH..][..TEN_WIDTH];
                 acc.iter_mut().zip(row).for_each(|(a, w)| *a = a.wrapping_add(*w));
             }
 
@@ -296,13 +307,14 @@ impl QuantNet {
             let mut gate = self.pk2b.clone();
             for (j, &h) in hidden.iter().enumerate() {
                 let h = i32::from(h).clamp(0, 255);
-                let s = (h * h) >> 8;
+                let s = (h * h) >> 9;
                 let col = &self.pk2w[j * HALF..][..HALF];
                 gate.iter_mut().zip(col).for_each(|(g, &w)| *g += s * i32::from(w));
             }
 
             for i in 0..HALF {
-                let pk = ((gate[i] + (Q_PK2 >> 1)) >> 12).clamp(i32::from(i16::MIN), i32::from(i16::MAX));
+                let pk = ((gate[i] + (1 << (PK_OUT_SHIFT - 1))) >> PK_OUT_SHIFT)
+                    .clamp(i32::from(i16::MIN), i32::from(i16::MAX));
                 let a = i32::from(acc[i]).clamp(0, 255);
                 let g = (i32::from(acc[i + HALF]) + pk).clamp(0, 255);
                 x[p * HALF + i] = ((a * g) >> 9) as u8;

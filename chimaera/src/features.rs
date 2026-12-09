@@ -132,9 +132,8 @@ pub fn tension(board: &Board) -> [u64; TEN_FLAGS] {
         let rooks = board.of(colour, ROOK);
         let queens = board.of(colour, QUEEN);
 
-        let lesser = ((minors | rooks | queens) & enemy.pawn)
-            | ((rooks | queens) & enemy.minor)
-            | (queens & enemy.rook);
+        let lesser =
+            ((minors | rooks | queens) & enemy.pawn) | ((rooks | queens) & enemy.minor) | (queens & enemy.rook);
         let non_king = board.colour[colour] & !board.piece[KING];
         let hanging = non_king & enemy.all & !attacks[colour].all & !lesser;
 
@@ -152,7 +151,8 @@ pub fn tension(board: &Board) -> [u64; TEN_FLAGS] {
 pub struct View {
     xor: usize,
     pub bucket: usize,
-    king_index: usize,
+    /// 0 when the (mirrored) own king is on files e-f, 1 on files g-h.
+    own_zone: usize,
 }
 
 impl View {
@@ -163,7 +163,7 @@ impl View {
         let xor = flip ^ mirror;
         let oriented = king ^ xor;
         let king_index = (oriented >> 3) * 4 + (oriented & 7) - 4;
-        Self { xor, bucket: KING_BUCKET[king_index], king_index }
+        Self { xor, bucket: KING_BUCKET[king_index], own_zone: ((oriented & 7) - 4) / 2 }
     }
 
     pub fn orient(&self, square: usize) -> usize {
@@ -216,8 +216,8 @@ pub fn map_features(
 
     squares(board.of(colour, PAWN), |sq| pk(PK_OWN_PAWN + view.orient(sq) - 8));
     squares(board.of(colour ^ 1, PAWN), |sq| pk(PK_THEIR_PAWN + view.orient(sq) - 8));
-    pk(PK_OWN_KING + view.king_index);
-    pk(PK_THEIR_KING + view.orient(board.king_square(colour ^ 1)));
+    pk(PK_OWN_ZONE + view.own_zone);
+    pk(PK_THEIR_ZONE + PK_THEIR_ZONE_OF_FILE[view.orient(board.king_square(colour ^ 1)) & 7]);
 }
 
 /// Both perspectives' features: `[side to move, other side]`.
