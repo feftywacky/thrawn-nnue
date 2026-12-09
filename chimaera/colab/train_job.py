@@ -75,9 +75,12 @@ def run(command, **kwargs):
 
 
 def setup():
-    gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
-                         capture_output=True, text=True)
-    if gpu.returncode != 0:
+    try:
+        gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
+                             capture_output=True, text=True)
+    except FileNotFoundError:
+        gpu = None
+    if gpu is None or gpu.returncode != 0:
         sys.exit("no NVIDIA GPU on this VM: bullet has no CPU backend, so training needs one")
     print("GPU:", gpu.stdout.strip())
     if not (CUDA / "lib64").exists():

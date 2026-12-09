@@ -1,7 +1,8 @@
 #!/bin/bash
-# Trains Chimaera networks on a Colab GPU VM and downloads them. Needs the
-# `colab` CLI, signed in (`colab sessions` must work), and a GPU runtime: bullet
-# has no CPU backend.
+# Trains Chimaera networks on a rented GPU machine and downloads them: a Colab
+# VM (the default; needs the `colab` CLI, signed in, so that `colab sessions`
+# works) or, with --backend runpod, a Runpod pod (runpod/README.md). bullet has
+# no CPU backend, so a GPU it must be.
 #
 #   train.sh --data data/gen0 --name thrawn-nn-3 --out nets
 #   train.sh --data data/gen0 --name base --out nets \
@@ -46,7 +47,10 @@
 # does not say when it will give again. The data is packed first, so training
 # starts the moment a GPU is granted. Exit status 75: none came in that time.
 #
-# The VM is released, and the packed data removed, when the script exits,
+# --gpu names the GPU: T4 on Colab, a Runpod GPU id such as "NVIDIA GeForce
+# RTX 4090" there (no default: it is what the pod costs).
+#
+# The machine is released, and the packed data removed, when the script exits,
 # however it exits.
 set -euo pipefail
 
@@ -54,16 +58,17 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 DATA="" NAME="thrawn-nn-3" OUT="" SCALE=""
-EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20 WIDTH=768
+EPOCHS=12 GPU="" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20 WIDTH=768 BACKEND="colab"
 HOLDOUT_LIST="" SUBSAMPLE=1 ALLOW_REPEATS=0 GPU_WAIT=0
 VARIANTS=()
 
 usage() {
-    sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,51p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
     echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--allow-repeats]"
     echo "         [--width 512|768|1024]"
-    echo "         [--variant NAME:OPTIONS]... [--gpu T4] [--gpu-wait MINUTES] [--session NAME]"
+    echo "         [--variant NAME:OPTIONS]... [--backend colab|runpod] [--gpu NAME] [--gpu-wait MINUTES]"
+    echo "         [--session NAME]"
     echo "         [-- trainer options]"
     exit 2
 }
@@ -82,6 +87,7 @@ while [ $# -gt 0 ]; do
         --width) WIDTH=$2 ;;
         --variant) VARIANTS+=("$2") ;;
         --gpu) GPU=$2 ;;
+        --backend) BACKEND=$2 ;;
         --gpu-wait) GPU_WAIT=$2 ;;
         --session) SESSION=$2 ;;
         --) shift; EXTRA="$*"; break ;;
@@ -90,6 +96,10 @@ while [ $# -gt 0 ]; do
     shift 2
 done
 [ -n "$DATA" ] && [ -n "$OUT" ] || usage
+[ -f "$HERE/../$BACKEND/backend.sh" ] || { echo "no such backend: $BACKEND" >&2; exit 2; }
+source "$HERE/../$BACKEND/backend.sh"
+GPU=${GPU:-$DEFAULT_GPU}
+[ -n "$GPU" ] || { echo "--gpu is required with --backend $BACKEND" >&2; exit 2; }
 ls "$DATA"/*.vf > /dev/null 2>&1 || { echo "no .vf files in $DATA" >&2; exit 2; }
 
 mkdir -p "$OUT"
@@ -189,33 +199,20 @@ if [ -n "$SCALE" ] && [ -x "$INSPECT" ] \
     LOCAL_COUNT=1
 fi
 
-job() {  # job <action> <seconds without output allowed> [extra --env ...]
-    local action=$1 quiet=$2
-    shift 2
-    colab_call $(( quiet + 60 )) exec -s "$SESSION" --timeout "$quiet" --env "THRAWN_ACTION=$action" "$@" \
-        -f "$HERE/train_job.py"
+job() {  # job <action> <seconds without output allowed> [--env NAME=VALUE]...
+    vm_job "$@"
 }
 
-WAIT_UNTIL=$(( $(date +%s) + GPU_WAIT * 60 ))
-until colab_call 600 new -s "$SESSION" --gpu "$GPU"; do
-    # A request that timed out here may still have been granted there.
-    if colab_call 120 sessions 2> /dev/null | grep -q -F "[$SESSION]"; then
-        colab_call 120 stop -s "$SESSION" || true
-    fi
-    if [ "$(date +%s)" -ge "$WAIT_UNTIL" ]; then
-        echo "no $GPU session" >&2
-        exit 75
-    fi
-    echo "no $GPU at $(date +%H:%M); asking again in five minutes"
-    sleep 300
-done
-trap 'colab_call 120 stop -s "$SESSION" || true; rm -rf "$STAGE"' EXIT
+# The trap comes first: a machine that was rented but never became reachable
+# has to be released too.
+trap 'vm_stop; rm -rf "$STAGE"' EXIT
+vm_start || exit 75
 
-colab_call 900 upload -s "$SESSION" "$STAGE/chimaera-src.tar.gz" /content/chimaera-src.tar.gz
+vm_upload 900 "$STAGE/chimaera-src.tar.gz" "$REMOTE/chimaera-src.tar.gz"
 # Three uploads side by side move 1.7 times as much as one after another
 # (210 MB in 19 s against 70 MB in 11 s), and the GPU waits for all of them.
 upload_part() {
-    if retry 3 colab_call 1800 upload -s "$SESSION" "$1" "/content/data-$(basename "$1")" > "$1.log" 2>&1; then
+    if retry 3 vm_upload 1800 "$1" "$REMOTE/data-$(basename "$1")" > "$1.log" 2>&1; then
         echo "uploaded $(basename "$1")"
     else
         tail -n 2 "$1.log" >&2
@@ -237,10 +234,10 @@ if [ -e "$STAGE/upload-failed" ]; then
     exit 1
 fi
 if [ "$HELD" -gt 0 ]; then
-    retry 2 colab_call 900 upload -s "$SESSION" "$STAGE/holdout.tar" /content/holdout.tar
+    retry 2 vm_upload 900 "$STAGE/holdout.tar" "$REMOTE/holdout.tar"
 fi
 if [ "$LOCAL_COUNT" -eq 1 ]; then
-    retry 2 colab_call 300 upload -s "$SESSION" "$STAGE/kept-upload.json" /content/kept-upload.json
+    retry 2 vm_upload 300 "$STAGE/kept-upload.json" "$REMOTE/kept-upload.json"
 fi
 
 FEATURES="cuda"
@@ -291,7 +288,7 @@ train_one() {
         if grep -q '^DONE ' "$STAGE/status.txt"; then break; fi
         checkpoint=$(awk '$1 == "CHECKPOINT" { print $2 }' "$STAGE/status.txt")
         if [ -n "$checkpoint" ] && [ "$checkpoint" != "$fetched" ]; then
-            if colab_call 300 download -s "$SESSION" "$checkpoint" "$STAGE/partial.nnue" > /dev/null 2>&1; then
+            if vm_download 300 "$checkpoint" "$STAGE/partial.nnue" > /dev/null 2>&1; then
                 mv "$STAGE/partial.nnue" "$OUT/$name.partial.nnue"
                 fetched=$checkpoint
                 echo "$(date '+%H:%M') saved $(basename "$(dirname "$checkpoint")") as $name.partial.nnue"
@@ -299,15 +296,15 @@ train_one() {
         fi
     done
 
-    retry 2 colab_call 300 download -s "$SESSION" /content/train.log "$OUT/$name.train.log" > /dev/null || true
+    retry 2 vm_download 300 "$REMOTE/train.log" "$OUT/$name.train.log" > /dev/null || true
     if ! grep -q '^DONE 0$' "$STAGE/status.txt"; then
         echo "training $name failed; see $OUT/$name.train.log" >&2
         return 1
     fi
 
-    retry 3 colab_call 600 download -s "$SESSION" "/content/checkpoints/$name.nnue" "$OUT/$name.nnue" > /dev/null
+    retry 3 vm_download 600 "$REMOTE/checkpoints/$name.nnue" "$OUT/$name.nnue" > /dev/null
     rm -f "$OUT/$name.partial.nnue"
-    retry 3 colab_call 600 download -s "$SESSION" "$(awk '$1 == "RAW" { print $2 }' "$STAGE/status.txt")" \
+    retry 3 vm_download 600 "$(awk '$1 == "RAW" { print $2 }' "$STAGE/status.txt")" \
         "$OUT/$name.raw.bin" > /dev/null
     if [ "$HELD" -gt 0 ]; then
         # The network is already here: a lost connection now costs only this
