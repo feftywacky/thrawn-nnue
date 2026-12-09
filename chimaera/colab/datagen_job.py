@@ -30,9 +30,9 @@ of every so-many-th search, each position with its static evaluation
 A student is a second engine, built from /content/student-src.tar.gz around
 /content/student.nnue when both are there. With THRAWN_STUDENT_EVERY = N every
 N'th chunk of a worker is played by the student instead, and what is kept of it
-is NAME.dagger.vf: the positions the student's searches evaluated
-(every THRAWN_STUDENT_RATE'th) and its principal variations, relabelled with
-the first engine's static evaluation. That is where a new network is taught about the positions its own
+is NAME.dagger.vf: the student's games, the positions its searches evaluated
+(every THRAWN_STUDENT_RATE'th) and its principal variations, all relabelled
+with the first engine's static evaluation. That is where a new network is taught about the positions its own
 mistakes lead it into.
 
 For a dry run off Colab, THRAWN_ROOT replaces /content, THRAWN_ARCH the
@@ -94,6 +94,8 @@ while [ ! -e "$ROOT/STOP" ]; do
                 pvout "$ROOT/work/$name.student-pv.vf" pvevery 1 \
                 seconds "$THRAWN_CHUNK_SECONDS" nodes "$THRAWN_NODES" seed "$seed" hash 16 \
                 $THRAWN_BOOK_ARGS > "$ROOT/logs/$name.log" 2>&1 \
+                && nice -n 19 "$ROOT/bin/thrawn" datagen relabel in "$ROOT/work/$name.student.vf" \
+                    out "$ROOT/work/$name.dagger.vf" >> "$ROOT/logs/$name.log" 2>&1 \
                 && nice -n 19 "$ROOT/bin/thrawn" datagen relabel in "$ROOT/work/$name.student-tree.vf" \
                     out "$ROOT/work/$name.dagger.vf" >> "$ROOT/logs/$name.log" 2>&1 \
                 && nice -n 19 "$ROOT/bin/thrawn" datagen relabel in "$ROOT/work/$name.student-pv.vf" \
