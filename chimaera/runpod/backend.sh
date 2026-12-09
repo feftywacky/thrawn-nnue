@@ -98,13 +98,14 @@ vm_start() {
 
     # `ssh info` answers on stdout with exit 0 both when the pod can be reached
     # and when it cannot yet ({"error": "pod not ready..."}).
-    for attempt in 1 2 3 4 5 6; do
+    # The image pull alone can take several minutes: ten minutes of asking.
+    for attempt in $(seq 60); do
         if ! info=$(runpodctl ssh info "$POD" 2> "$STAGE/ssh-info.err"); then
             cat "$STAGE/ssh-info.err" >&2
             return 1
         fi
         [ -n "$(printf '%s' "$info" | json_field error)" ] || break
-        if [ "$attempt" -eq 6 ]; then
+        if [ "$attempt" -eq 60 ]; then
             echo "no ssh address for pod $POD:" >&2
             printf '%s\n' "$info" >&2
             return 1
