@@ -28,6 +28,7 @@ For a dry run off Colab, THRAWN_ROOT replaces /content.
 import json
 import os
 import pathlib
+import random
 import re
 import shutil
 import subprocess
@@ -174,16 +175,22 @@ def train():
 
     trainer = CRATE / "target" / "release" / "train"
     files = data_files(setting("THRAWN_DATA_ONLY", ""), setting("THRAWN_DATA_SKIP", ""))
+    # The loader reads the files in the order given and shuffles within a
+    # window (16.8 million positions with the default --buffer-mb). Sorted by
+    # name, a large dataset arrives one generation run and one kind of file
+    # after another; in a fixed random order every window holds a mixture.
+    all_files = len(data_files())
+    random.Random(20261209).shuffle(files)
     arguments = [str(trainer), "--data", ",".join(files), "--out", str(CHECKPOINTS),
                  "--name", setting("THRAWN_NAME", "net"), *setting("THRAWN_TRAIN_ARGS", "").split()]
-    if len(files) != len(data_files()):
+    if len(files) != all_files:
         # An epoch is a pass over the files this run trains on, not over all of them.
         per_file = json.loads(KEPT_PER_FILE.read_text()) if KEPT_PER_FILE.exists() else {}
         if not all(path in per_file for path in files):
             sys.exit("no position counts for the selected files: run the fit action first")
         kept = sum(per_file[path] for path in files)
         arguments += ["--positions", str(kept)]
-        print(f"selected {len(files)} of {len(data_files())} files, {kept} positions")
+        print(f"selected {len(files)} of {all_files} files, {kept} positions")
     # The shell wrapper records the exit code, which is how `status` knows the
     # run is over and whether it worked.
     command = " ".join(f"'{argument}'" for argument in arguments)
