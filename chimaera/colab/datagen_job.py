@@ -32,8 +32,8 @@ A student is a second engine, built from /content/student-src.tar.gz around
 N'th chunk of a worker is played by the student instead, and what is kept of it
 is NAME.dagger.vf: the student's games, the positions its searches evaluated
 (every THRAWN_STUDENT_RATE'th) and its principal variations, all relabelled
-with the first engine's static evaluation. That is where a new network is taught about the positions its own
-mistakes lead it into.
+with the first engine's static evaluation. That is where a new network is
+taught about the positions its own mistakes lead it into.
 
 For a dry run off Colab, THRAWN_ROOT replaces /content, THRAWN_ARCH the
 detected build target and THRAWN_WORKERS the worker count.

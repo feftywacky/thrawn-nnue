@@ -9,6 +9,17 @@
 # repository, around the given network. --rev and --net must belong together:
 # a revision only loads networks of its own format.
 #
+# Cheap extra positions, each kind in a file of its own next to a chunk
+# (NAME.walk.vf, NAME.tree.vf, NAME.pv.vf), labelled with the network's static
+# evaluation instead of a search score:
+#   --walks N [--walk-length L]   N random walks of up to L positions off each game position
+#   --tree-rate R                 every R'th position the searches evaluate
+#   --pv-every N                  the principal variation of every N'th search
+# A student is a second revision and network (--student-rev, --student-net).
+# With --student-every N every N'th chunk is played by the student, and what
+# its searches evaluated (every --student-rate'th position) and expected comes
+# back as NAME.dagger.vf, relabelled by the first engine.
+#
 # Finished chunks are downloaded every ten minutes, so stopping this script, or
 # Colab reclaiming the VM, loses at most the chunks in progress. The VM is
 # released when the script exits, however it exits.
@@ -19,11 +30,15 @@ source "$HERE/common.sh"
 
 ENGINE="" REV="HEAD" NET="" OUT="" BOOK="" GAMES=""
 HOURS=3 SESSION="thrawn-datagen" NODES=5000 CHUNK=600 TAG="gen0" POLL=600
+WALKS=0 WALK_LENGTH=4 TREE_RATE=0 PV_EVERY=0
+STUDENT_REV="" STUDENT_NET="" STUDENT_EVERY=0 STUDENT_RATE=48 STUDENT_MAKE=""
 
 usage() {
     sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --engine DIR --rev REV --net FILE --out DIR [--hours N] [--session NAME]"
     echo "         [--nodes N] [--chunk-seconds N] [--tag NAME] [--book FILE] [--games FILE]"
+    echo "         [--walks N] [--walk-length L] [--tree-rate R] [--pv-every N]"
+    echo "         [--student-rev REV --student-net FILE --student-every N [--student-rate R] [--student-make ARGS]]"
     exit 2
 }
 
@@ -40,21 +55,40 @@ while [ $# -gt 0 ]; do
         --tag) TAG=$2 ;;
         --book) BOOK=$2 ;;
         --games) GAMES=$2 ;;
+        --walks) WALKS=$2 ;;
+        --walk-length) WALK_LENGTH=$2 ;;
+        --tree-rate) TREE_RATE=$2 ;;
+        --pv-every) PV_EVERY=$2 ;;
+        --student-rev) STUDENT_REV=$2 ;;
+        --student-net) STUDENT_NET=$2 ;;
+        --student-every) STUDENT_EVERY=$2 ;;
+        --student-rate) STUDENT_RATE=$2 ;;
+        --student-make) STUDENT_MAKE=$2 ;;
         *) usage ;;
     esac
     shift 2
 done
 [ -n "$ENGINE" ] && [ -n "$NET" ] && [ -n "$OUT" ] || usage
 [ -f "$NET" ] || { echo "network not found: $NET" >&2; exit 2; }
+if [ "$STUDENT_EVERY" -gt 0 ]; then
+    [ -n "$STUDENT_REV" ] && [ -f "$STUDENT_NET" ] || { echo "--student-every needs --student-rev and --student-net" >&2; exit 2; }
+fi
 
 mkdir -p "$OUT"
 STAGE=$(mktemp -d)
 git -C "$ENGINE" archive --format=tar.gz --prefix=thrawn/ -o "$STAGE/thrawn-src.tar.gz" "$REV"
+if [ "$STUDENT_EVERY" -gt 0 ]; then
+    git -C "$ENGINE" archive --format=tar.gz --prefix=student/ -o "$STAGE/student-src.tar.gz" "$STUDENT_REV"
+fi
 
 job() {  # job <action> <seconds without output allowed>
     colab_call $(( $2 + 60 )) exec -s "$SESSION" --timeout "$2" \
         --env "THRAWN_ACTION=$1" --env "THRAWN_TAG=$TAG" --env "THRAWN_NODES=$NODES" \
         --env "THRAWN_CHUNK_SECONDS=$CHUNK" --env "THRAWN_SEED=$SEED" \
+        --env "THRAWN_WALKS=$WALKS" --env "THRAWN_WALK_LENGTH=$WALK_LENGTH" \
+        --env "THRAWN_TREE_RATE=$TREE_RATE" --env "THRAWN_PV_EVERY=$PV_EVERY" \
+        --env "THRAWN_STUDENT_EVERY=$STUDENT_EVERY" --env "THRAWN_STUDENT_RATE=$STUDENT_RATE" \
+        --env "THRAWN_STUDENT_MAKE=$STUDENT_MAKE" \
         -f "$HERE/datagen_job.py"
 }
 
@@ -82,6 +116,10 @@ colab_call 900 upload -s "$SESSION" "$STAGE/thrawn-src.tar.gz" /content/thrawn-s
 colab_call 1800 upload -s "$SESSION" "$NET" /content/net.nnue
 if [ -n "$BOOK" ]; then colab_call 900 upload -s "$SESSION" "$BOOK" /content/book.epd; fi
 if [ -n "$GAMES" ]; then colab_call 900 upload -s "$SESSION" "$GAMES" /content/games.txt; fi
+if [ "$STUDENT_EVERY" -gt 0 ]; then
+    colab_call 900 upload -s "$SESSION" "$STAGE/student-src.tar.gz" /content/student-src.tar.gz
+    colab_call 1800 upload -s "$SESSION" "$STUDENT_NET" /content/student.nnue
+fi
 
 job setup 900
 
