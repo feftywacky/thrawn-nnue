@@ -45,6 +45,15 @@ colab/match.sh --engine ~/Code/Thrawn --new selfplay-nnue --new-net nets/thrawn-
     --book prep/book.epd --games 200 --out matches/nn3-vs-nn2
 ```
 
+`train.sh` keeps every 20th data file away from training and prints each
+network's loss on those files. To compare settings, train several networks in
+one session and read that number:
+
+```bash
+colab/train.sh --data data/gen0 --name e12 --out nets/sweep \
+    --variant "e6:--superbatches 3" --variant "wdl5:--wdl 0.5"
+```
+
 Which engine revision generates the data:
 
 - **Generation 0** has no Chimaera network yet, so it uses the last revision

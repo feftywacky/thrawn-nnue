@@ -2,13 +2,16 @@
 
 THRAWN_ACTION selects what one invocation does:
 
-  setup   install the Rust toolchain, unpack /content/chimaera-src.tar.gz and
-          /content/data.tar, and build the trainer with bullet's CUDA backend
+  setup   install the Rust toolchain, unpack /content/chimaera-src.tar.gz,
+          /content/data.tar and /content/holdout.tar, and build the trainer
+          with bullet's CUDA backend
   fit     print dataset statistics and the fitted eval scale for /content/data/*.vf
           ("SCALE <K>" and "KEPT <positions>")
-  train   start `train` detached, with THRAWN_TRAIN_ARGS appended; log in
-          /content/train.log
-  status  print the tail of the log, and "DONE <exit code>" once training ended
+  train   start `train` detached for the network THRAWN_NAME, with
+          THRAWN_TRAIN_ARGS appended; log in /content/train.log
+  status  print the tail of the log, and once training ended "DONE <exit code>"
+          and "RAW <path>", the float weights of THRAWN_NAME's last checkpoint
+  loss    print THRAWN_NAME's loss on /content/holdout/*.vf, data it never saw
 
 Training runs detached so it survives between `colab exec` calls.
 
@@ -25,6 +28,7 @@ import sys
 ROOT = pathlib.Path(os.environ.get("THRAWN_ROOT", "/content"))
 CRATE = ROOT / "chimaera"
 DATA = ROOT / "data"
+HOLDOUT = ROOT / "holdout"
 CHECKPOINTS = ROOT / "checkpoints"
 LOG = ROOT / "train.log"
 EXIT_CODE = ROOT / "train.exit"
@@ -69,9 +73,10 @@ def setup():
     if CRATE.exists():
         shutil.rmtree(CRATE)
     run(["tar", "-xzf", str(ROOT / "chimaera-src.tar.gz"), "-C", str(ROOT)], check=True)
-    if (ROOT / "data.tar").exists():
-        DATA.mkdir(exist_ok=True)
-        run(["tar", "-xf", str(ROOT / "data.tar"), "-C", str(DATA)], check=True)
+    for archive, directory in (("data.tar", DATA), ("holdout.tar", HOLDOUT)):
+        if (ROOT / archive).exists():
+            directory.mkdir(exist_ok=True)
+            run(["tar", "-xf", str(ROOT / archive), "-C", str(directory)], check=True)
     # Cargo reports each crate as it compiles, which keeps this call from
     # looking stalled.
     build = run(["cargo", "build", "--release", "--features", "cuda"], cwd=CRATE)
@@ -102,7 +107,7 @@ def train():
 
     trainer = CRATE / "target" / "release" / "train"
     arguments = [str(trainer), "--data", ",".join(data_files()), "--out", str(CHECKPOINTS),
-                 *setting("THRAWN_TRAIN_ARGS", "").split()]
+                 "--name", setting("THRAWN_NAME", "net"), *setting("THRAWN_TRAIN_ARGS", "").split()]
     # The shell wrapper records the exit code, which is how `status` knows the
     # run is over and whether it worked.
     command = " ".join(f"'{argument}'" for argument in arguments)
@@ -121,11 +126,24 @@ def status():
         print("\n".join(plain[-int(setting("THRAWN_LOG_LINES", "6")):]))
     if EXIT_CODE.exists():
         print(f"DONE {EXIT_CODE.read_text().strip()}")
-        for path in sorted(CHECKPOINTS.glob("*.nnue")):
-            print(f"NETWORK {path.name} {path.stat().st_size}")
+        name = setting("THRAWN_NAME", "net")
+        saved = [path for path in CHECKPOINTS.glob(f"{name}-*/raw.bin") if path.parent.name[len(name) + 1:].isdigit()]
+        if saved:
+            last = max(saved, key=lambda path: int(path.parent.name[len(name) + 1:]))
+            print(f"RAW {last}")
 
 
-ACTIONS = {"setup": setup, "fit": fit, "train": train, "status": status}
+def loss():
+    files = sorted(str(path) for path in HOLDOUT.glob("*.vf"))
+    if not files:
+        sys.exit(f"no .vf files in {HOLDOUT}")
+    network = CHECKPOINTS / f"{setting('THRAWN_NAME', 'net')}.nnue"
+    result = run([str(CRATE / "target" / "release" / "inspect"), "loss", str(network), setting("THRAWN_WDL", "0.3"), *files],
+                 capture_output=True, text=True, check=True)
+    print(result.stdout)
+
+
+ACTIONS = {"setup": setup, "fit": fit, "train": train, "status": status, "loss": loss}
 action = setting("THRAWN_ACTION", "")
 if action not in ACTIONS:
     sys.exit(f"THRAWN_ACTION must be one of {sorted(ACTIONS)}, got '{action}'")
