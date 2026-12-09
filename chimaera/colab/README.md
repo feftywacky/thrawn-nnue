@@ -154,6 +154,19 @@ Measured in December 2026:
   evaluation, which is why the positions of the previous section are worth
   having.
 
+  The two err in different ways, so their mean beats both. Error of
+  `w * search + (1 - w) * static` against the same 5000-node score:
+
+  | search label | w = 0 | 0.25 | 0.5 | 0.75 | 1 |
+  |---|---|---|---|---|---|
+  | 200 nodes | 0.0043 | 0.0035 | 0.0035 | 0.0043 | 0.0057 |
+  | 400 nodes | 0.0043 | 0.0032 | 0.0027 | 0.0027 | 0.0033 |
+  | 2000 nodes | 0.0043 | 0.0027 | 0.0016 | 0.0010 | 0.0010 |
+
+  `scripts/blend_labels.sh` makes a training directory with the 400-node
+  game files mixed half and half (`thrawn datagen relabel ... blend 50`) and
+  everything else linked unchanged. Leave deeper searches alone.
+
 - **One CPU session and one GPU session** run side by side. A second CPU
   session starts but is reclaimed within twenty minutes.
 - **GPU VM**: a T4 trains this network at 830 thousand positions per second, so
