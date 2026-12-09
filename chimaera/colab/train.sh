@@ -178,17 +178,23 @@ train_one() {
     retry 3 colab_call 600 download -s "$SESSION" "$(awk '$1 == "RAW" { print $2 }' "$STAGE/status.txt")" \
         "$OUT/$name.raw.bin" > /dev/null
     if [ "$HELD" -gt 0 ]; then
-        job loss 600 --env "THRAWN_NAME=$name" | grep -v '^\$ ' | tee "$OUT/$name.loss.txt"
+        # The network is already here: a lost connection now costs only this
+        # number, which `inspect loss` can recompute from the local files.
+        if retry 2 job loss 600 --env "THRAWN_NAME=$name" > "$STAGE/loss.txt"; then
+            grep -v '^\$ ' "$STAGE/loss.txt" | tee "$OUT/$name.loss.txt"
+        else
+            echo "could not score $name on the held-out files; run 'inspect loss' on them here" >&2
+        fi
     fi
 }
 
-train_one "$NAME" "$BASE_ARGS"
+train_one "$NAME" "$BASE_ARGS" || echo "continuing without $NAME" >&2
 for variant in ${VARIANTS[@]+"${VARIANTS[@]}"}; do
-    train_one "${variant%%:*}" "$BASE_ARGS ${variant#*:}"
+    train_one "${variant%%:*}" "$BASE_ARGS ${variant#*:}" || echo "continuing without ${variant%%:*}" >&2
 done
 
 echo
 echo "networks are in $OUT (NAME.nnue to embed, NAME.raw.bin for 'inspect compare', NAME.loss.txt)"
 if [ "$HELD" -gt 0 ]; then
-    grep -H '^loss' "$OUT"/*.loss.txt | sed "s|$OUT/||; s|\.loss\.txt:| |"
+    grep -H '^loss' "$OUT"/*.loss.txt 2> /dev/null | sed "s|$OUT/||; s|\.loss\.txt:| |" || true
 fi
