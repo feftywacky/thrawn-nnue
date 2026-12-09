@@ -80,8 +80,11 @@ vm_start() {
                 printf '%s\n' "$created" >&2
             else
                 cat "$STAGE/pod-create.err" >&2
+                # A creation that timed out leaves a pod that is billed all
+                # the same; the error names it.
+                POD=$(json_field id < "$STAGE/pod-create.err")
             fi
-            # A pod that was scheduled but never answered is billed all the same.
+            # By its id if the error gave one, else by this run's name.
             vm_stop
         done
         [ -z "$POD" ] || break
