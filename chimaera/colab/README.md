@@ -179,12 +179,19 @@ Measured in December 2026:
   with a batch of 16384 and 560 thousand with 2048, which is the batch to use
   until the data runs to hundreds of millions of positions (see the spec).
   Building the trainer (Rust toolchain, bullet with CUDA) takes about five
-  minutes, and a session can take four minutes to be granted. `train.sh`
-  stops with the CLI's error if no GPU is granted; nothing is lost, run it
-  again later. GPU time is the tighter quota of the two: the training data is
-  uploaded compressed, positions are counted before the VM is rented, and
-  every checkpoint is downloaded as it is written, so that a session cut short
-  still leaves a network.
+  minutes, and a session can take four minutes to be granted.
+- **GPU time is the tighter quota of the two.** After about three and a half
+  hours of T4 in one day the free tier refused the next session: `colab new`
+  fails at once with HTTP 503 and, under `--logtostderr`, a body carrying
+  `"outcome":2`, and Colab does not say when it will grant one again. A CPU
+  session already running is not affected. `train.sh --gpu-wait MINUTES` keeps
+  asking every five minutes with the data already packed; without it the
+  script stops with the CLI's error and nothing is lost. To spend little of a
+  session on anything but training, the data is uploaded compressed and three
+  parts at a time (1.7 times the rate of one after another), positions are
+  counted before the VM is rented, and every checkpoint is downloaded as it is
+  written, so that a session cut short still leaves a network. bullet has no
+  CPU backend: without a GPU there is no training.
 
 Data is the constraint, not training. A network of this size wants hundreds
 of millions of positions. A free CPU session yields about 5 million searched

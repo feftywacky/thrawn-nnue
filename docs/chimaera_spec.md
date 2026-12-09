@@ -299,10 +299,22 @@ layer. Entries are never matched on a hash alone.
 The slot comes from a full-avalanche mix of both pawn bitboards and the
 context. (A plain multiplicative hash indexed by its low bits ignores half the
 board, and missed twice as often.) Both perspectives' entries are prefetched
-before the accumulators are updated. Measured in a real search on AVX2, about
-20% of lookups still miss, at roughly 0.7 µs each on a shared 2.25 GHz core:
-the cache starts cold with every search, and a search visits far more pawn
+before the accumulators are updated. Measured in real searches on AVX2, when
+every search still began with an empty cache, about 20% of lookups missed, at
+roughly 0.7 µs each on a shared 2.25 GHz core: a search visits far more pawn
 structures than a tree walk around one position does (2% misses there).
+
+Both caches outlive the search. The search threads' positions are kept in a
+pool and assigned to, and assigning to a position keeps its caches. (Each `go`
+used to copy the root position once per thread, which began every search with
+empty caches and 3.4 MB per thread to allocate and clear.) Replaying self-play
+games one search after another on an M3, misses fall from 15.7% to 8.5% of
+lookups at depth 6 and from 8.9% to 7.8% at depth 12, and a search takes 8%
+less time at depth 6 (0.7 ms each), 2 to 3% less at depth 8 and about 1% less
+at depth 12, with the same moves and node counts. What still misses is mostly
+structures the search has not met before: a cache four times the size misses
+5.3% at depth 12 and one sixteen times the size 4.1%, and neither was
+measurably faster.
 
 ### Optional blocks, selectable width
 
