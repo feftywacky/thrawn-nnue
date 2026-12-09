@@ -167,19 +167,34 @@ Measured in December 2026:
   game files mixed half and half (`thrawn datagen relabel ... blend 50`) and
   everything else linked unchanged. Leave deeper searches alone.
 
+  With `--walks 4 --walk-length 4 --tree-rate 48 --pv-every 1` the 400-node
+  run slows by 5% and writes, per hour and after the training filter, 3.6
+  million game positions and 38 million positions off the games (12 million
+  from walks, 13 from the search trees, 13 from principal variations), about
+  1 GB of files. Generation 0 ran that way for most of a day.
+
 - **One CPU session and one GPU session** run side by side. A second CPU
   session starts but is reclaimed within twenty minutes.
-- **GPU VM**: a T4 trains this network at 830 thousand positions per second, so
-  twelve passes over 100 million positions is under half an hour. Building the
-  trainer (Rust toolchain, bullet with CUDA) takes about five minutes.
-  `train.sh` stops with the CLI's error if no GPU is granted; nothing is lost,
-  run it again later.
+- **GPU VM**: a T4 trains this network at 850 thousand positions per second
+  with a batch of 16384 and 560 thousand with 2048, which is the batch to use
+  until the data runs to hundreds of millions of positions (see the spec).
+  Building the trainer (Rust toolchain, bullet with CUDA) takes about five
+  minutes, and a session can take four minutes to be granted. `train.sh`
+  stops with the CLI's error if no GPU is granted; nothing is lost, run it
+  again later. GPU time is the tighter quota of the two: the training data is
+  uploaded compressed, positions are counted before the VM is rented, and
+  every checkpoint is downloaded as it is written, so that a session cut short
+  still leaves a network.
 
-Data is the constraint, not training. A network of this size wants on the
-order of 10⁸ positions; a free session yields a few million a day. Free-tier
-time gets a first working network and proves the loop. Beyond that, datagen is
-one process per core and needs nothing but the binary and a seed, so a rented
-64-core machine does in an hour what a free VM does in a week.
+Data is the constraint, not training. A network of this size wants hundreds
+of millions of positions. A free CPU session yields about 5 million searched
+positions an hour at 400 nodes and 40 million more that cost no search, which
+is enough to bring a new architecture up to the neighbourhood of the network
+that labels the data, and not enough to pass it: that takes deeper searches
+by the new network itself, at 50 positions a second per VM for 5000 nodes.
+Datagen is one process per core and needs nothing but the binary and a seed,
+so a rented 64-core machine does in an hour what a free VM does in a day and
+a half.
 
 ## Dry runs without Colab
 
