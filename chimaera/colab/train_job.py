@@ -3,8 +3,8 @@
 THRAWN_ACTION selects what one invocation does:
 
   setup   install the Rust toolchain, unpack /content/chimaera-src.tar.gz,
-          /content/data-part-*.tar and /content/holdout.tar, and build the trainer
-          with bullet's CUDA backend
+          /content/data-part-*.tar.gz and /content/holdout.tar, and build the
+          trainer with bullet's CUDA backend
   fit     print dataset statistics and the fitted eval scale for /content/data/*.vf
           ("SCALE <K>" and "KEPT <positions>"); with THRAWN_SCALE set, that
           scale is taken as given and the fit is skipped. If the driver has
@@ -87,7 +87,8 @@ def setup():
     if CRATE.exists():
         shutil.rmtree(CRATE)
     run(["tar", "-xzf", str(ROOT / "chimaera-src.tar.gz"), "-C", str(ROOT)], check=True)
-    archives = [(path, DATA) for path in sorted(ROOT.glob("data-part-*.tar"))]
+    # The data parts are gzip'ed; tar recognises that by itself.
+    archives = [(path, DATA) for path in sorted(ROOT.glob("data-part-*.tar*"))]
     archives.append((ROOT / "holdout.tar", HOLDOUT))
     for archive, directory in archives:
         if archive.exists():

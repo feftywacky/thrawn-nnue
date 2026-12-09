@@ -107,13 +107,14 @@ for file in $(cd "$DATA" && ls *.vf | sort); do
 done
 # Archives instead of one upload per chunk: a dataset is hundreds of files.
 # An upload of 100 MB is refused (75 MB went through), so the data travels in
-# parts of at most 72 MB. COPYFILE_DISABLE keeps macOS tar from adding a
-# "._name" companion per file.
+# compressed parts of at most 72 MB. Walk and tree files shrink to well under
+# half, and every megabyte not uploaded is time a rented GPU does not wait.
+# COPYFILE_DISABLE keeps macOS tar from adding a "._name" companion per file.
 export COPYFILE_DISABLE=1
 PART=0 PART_BYTES=0 PART_LIMIT=72000000
 : > "$STAGE/part-000.list"
 while read -r file; do
-    SIZE=$(wc -c < "$DATA/$file" | tr -d ' ')
+    SIZE=$(gzip -1 -c "$DATA/$file" | wc -c | tr -d ' ')
     if [ "$PART_BYTES" -gt 0 ] && [ $(( PART_BYTES + SIZE )) -gt "$PART_LIMIT" ]; then
         PART=$(( PART + 1 )) PART_BYTES=0
         : > "$STAGE/part-$(printf '%03d' "$PART").list"
@@ -122,7 +123,11 @@ while read -r file; do
     PART_BYTES=$(( PART_BYTES + SIZE ))
 done < "$STAGE/train.list"
 for list in "$STAGE"/part-*.list; do
-    tar -cf "${list%.list}.tar" -C "$DATA" -T "$list"
+    tar -cf - -C "$DATA" -T "$list" | gzip -1 > "${list%.list}.tar.gz"
+    if [ "$(wc -c < "${list%.list}.tar.gz")" -gt 74000000 ]; then
+        echo "${list%.list}.tar.gz came out too large to upload" >&2
+        exit 1
+    fi
 done
 # Held-out files of positions off the games are kept out of training like any
 # other but stay here: the loss reported for a network is its loss on game
@@ -181,7 +186,7 @@ colab_call 600 new -s "$SESSION" --gpu "$GPU"
 trap 'colab_call 120 stop -s "$SESSION" || true' EXIT
 
 colab_call 900 upload -s "$SESSION" "$STAGE/chimaera-src.tar.gz" /content/chimaera-src.tar.gz
-for part in "$STAGE"/part-*.tar; do
+for part in "$STAGE"/part-*.tar.gz; do
     retry 3 colab_call 1800 upload -s "$SESSION" "$part" "/content/data-$(basename "$part")"
 done
 if [ "$HELD" -gt 0 ]; then
