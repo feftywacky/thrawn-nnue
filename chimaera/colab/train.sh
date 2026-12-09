@@ -5,7 +5,7 @@
 #
 #   train.sh --data data/gen0 --name thrawn-nn-3 --out nets
 #   train.sh --data data/gen0 --name base --out nets \
-#            --variant "long:--superbatches 20" --variant "wdl5:--wdl 0.5"
+#            --variant "long:--epochs 24" --variant "wdl5:--wdl 0.5"
 #
 # The trainer is built on the VM from the committed state of this repository
 # (`git archive HEAD`), so commit changes to chimaera/ first.
@@ -15,7 +15,7 @@
 # number to compare networks by. --holdout 0 trains on everything.
 #
 # --scale defaults to the value fitted to the data (inspect fit-scale).
-# --superbatches defaults to about --epochs passes over the usable positions.
+# A run makes --epochs passes (default 12) over the positions the filter keeps.
 # Anything after `--` goes to the trainer unchanged, for example `-- --wdl 0.4`.
 # Each --variant "NAME:OPTIONS" trains one more network in the same session,
 # with OPTIONS appended to the trainer's arguments (a later option wins).
@@ -26,14 +26,13 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
-DATA="" NAME="thrawn-nn-3" OUT="" SCALE="" SUPERBATCHES=""
-EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=60 EXTRA="" HOLDOUT=20
-BATCHES=1024 BATCH_SIZE=16384
+DATA="" NAME="thrawn-nn-3" OUT="" SCALE=""
+EPOCHS=12 GPU="T4" SESSION="thrawn-train" POLL=30 EXTRA="" HOLDOUT=20
 VARIANTS=()
 
 usage() {
     sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'
-    echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--superbatches N] [--epochs N]"
+    echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
     echo "         [--holdout N] [--variant NAME:OPTIONS]... [--gpu T4] [--session NAME] [-- trainer options]"
     exit 2
 }
@@ -44,7 +43,6 @@ while [ $# -gt 0 ]; do
         --name) NAME=$2 ;;
         --out) OUT=$2 ;;
         --scale) SCALE=$2 ;;
-        --superbatches) SUPERBATCHES=$2 ;;
         --epochs) EPOCHS=$2 ;;
         --holdout) HOLDOUT=$2 ;;
         --variant) VARIANTS+=("$2") ;;
@@ -106,12 +104,8 @@ job fit 1800 | tee "$STAGE/fit.txt"
 if [ -z "$SCALE" ]; then
     SCALE=$(awk '$1 == "SCALE" { printf "%.0f", $2 }' "$STAGE/fit.txt")
 fi
-if [ -z "$SUPERBATCHES" ]; then
-    KEPT=$(awk '$1 == "KEPT" { print $2 }' "$STAGE/fit.txt")
-    SUPERBATCHES=$(( (EPOCHS * KEPT + BATCHES * BATCH_SIZE / 2) / (BATCHES * BATCH_SIZE) ))
-    [ "$SUPERBATCHES" -ge 4 ] || SUPERBATCHES=4
-fi
-BASE_ARGS="--scale $SCALE --superbatches $SUPERBATCHES --batches $BATCHES --batch-size $BATCH_SIZE $EXTRA"
+KEPT=$(awk '$1 == "KEPT" { print $2 }' "$STAGE/fit.txt")
+BASE_ARGS="--scale $SCALE --positions $KEPT --epochs $EPOCHS $EXTRA"
 
 # train_one <name> <trainer options>: trains, scores and downloads one network.
 train_one() {

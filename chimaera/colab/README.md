@@ -51,7 +51,7 @@ one session and read that number:
 
 ```bash
 colab/train.sh --data data/gen0 --name e12 --out nets/sweep \
-    --variant "e6:--superbatches 3" --variant "wdl5:--wdl 0.5"
+    --variant "e24:--epochs 24" --variant "wdl5:--wdl 0.5"
 ```
 
 Which engine revision generates the data:

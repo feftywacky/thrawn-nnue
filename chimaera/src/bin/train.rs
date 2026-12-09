@@ -4,6 +4,11 @@
 //!       --data selfplay.vf,ccrl.vf --name thrawn-nn-3 --scale 400 --superbatches 40
 //!
 //! Writes checkpoints under `--out` and, at the end, `<out>/<name>.nnue`.
+//!
+//! The length of a run is `--superbatches` x `--batches` batches. With
+//! `--epochs E --positions N` (N: positions the filter keeps, from
+//! `inspect stats`) the batches per superbatch are derived instead, so the run
+//! makes E passes over the data whatever its size and the batch size.
 
 use std::{collections::HashMap, fs, process::exit};
 
@@ -93,8 +98,22 @@ impl Config {
             save_rate: take(&mut map, "save-rate", 10),
             seed: take(&mut map, "seed", 20261208),
         };
+        let epochs: Option<f64> = map.remove("epochs").map(|v| v.parse().unwrap_or_else(|_| usage("bad --epochs")));
+        let positions: Option<f64> =
+            map.remove("positions").map(|v| v.parse().unwrap_or_else(|_| usage("bad --positions")));
         if let Some(key) = map.keys().next() {
             usage(&format!("unknown option --{key}"));
+        }
+        let mut config = config;
+        match (epochs, positions) {
+            (Some(epochs), Some(positions)) => {
+                let total = (epochs * positions / config.batch_size as f64).ceil().max(1.0) as usize;
+                config.batches = total.div_ceil(config.superbatches).max(1);
+                // A short run cannot spend most of its length warming up.
+                config.warmup_batches = config.warmup_batches.min(total / 20);
+            }
+            (None, None) => {}
+            _ => usage("--epochs and --positions go together"),
         }
         if !(0.0..=1.0).contains(&config.wdl) {
             usage("--wdl must be in [0, 1]");
@@ -107,7 +126,8 @@ fn usage(error: &str) -> ! {
     eprintln!("train: {error}");
     eprintln!(
         "usage: train --data a.vf[,b.vf...] [--out DIR] [--name NAME] [--resume CHECKPOINT] [--scale CP] [--wdl L] \
-         [--superbatches N] [--batches N] [--batch-size N] [--lr X] [--final-lr X] [--warmup-batches N] \
+         [--superbatches N] [--batches N | --epochs E --positions N] [--batch-size N] [--lr X] [--final-lr X] \
+         [--warmup-batches N] \
          [--l1-reg X] [--threads N] [--buffer-mb N] [--save-rate N] [--seed N]"
     );
     exit(2)
@@ -324,6 +344,10 @@ fn main() {
     println!(
         "Chimaera {ACC}x2 pairwise -> {L1} -> {L2} -> 1 x{OUTPUT_BUCKETS}; scale {} wdl {} l1-reg {} data {:?}",
         config.scale, config.wdl, config.l1_reg, config.data
+    );
+    println!(
+        "schedule: {} superbatches x {} batches x {} positions, warmup {} batches",
+        config.superbatches, config.batches, config.batch_size, config.warmup_batches
     );
 
     train(
