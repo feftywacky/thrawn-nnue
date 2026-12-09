@@ -438,7 +438,7 @@ With that little data the network has learned less than half of what there is
 to learn. On unseen self-play it gets the sign of the evaluation wrong for a
 quarter of the positions scored between 50 and 400 cp, and its output grows
 only 0.28 cp for every cp of score. Twenty, sixty and 150 passes over the data
-give a loss of 0.0427, 0.0421 and 0.0454: the schedule is not the limit, the
+give an error of 0.0377, 0.0370 and 0.0404: the schedule is not the limit, the
 number of games is.
 
 **What each block buys** is therefore not known yet. With and without the
@@ -461,7 +461,7 @@ cargo build --release --features cuda        # or metal
 
 # N: positions the filter keeps, from `inspect stats`.
 ./target/release/train --data a.vf,b.vf --name thrawn-nn-3 --scale <K> \
-    --epochs 60 --positions <N> --batch-size 512
+    --epochs 30 --positions <N>
 ```
 
 `chimaera/colab/train.sh` does all of this on a Colab GPU, holds some files
