@@ -36,6 +36,11 @@
 # --width 512 or 1024 trains another accumulator width; the engine must be
 # built with the same NNUE_WIDTH.
 #
+# While a network trains, each checkpoint the trainer saves (every
+# `--save-rate` superbatches of 40, default 10) is downloaded as
+# NAME.partial.nnue: a GPU session that is taken away mid-run still leaves a
+# network. The file is removed when the finished network has arrived.
+#
 # The VM is released when the script exits, however it exits.
 set -euo pipefail
 
@@ -48,7 +53,7 @@ HOLDOUT_LIST="" SUBSAMPLE=1 ALLOW_REPEATS=0
 VARIANTS=()
 
 usage() {
-    sed -n '2,37p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,42p' "$0" | sed 's/^# \{0,1\}//'
     echo "options: --data DIR --out DIR [--name NAME] [--scale K] [--epochs N]"
     echo "         [--holdout N | --holdout-list FILE] [--subsample K] [--allow-repeats]"
     echo "         [--width 512|768|1024]"
@@ -215,7 +220,7 @@ BASE_ARGS="--scale $SCALE --positions $KEPT --epochs $EPOCHS $EXTRA"
 
 # train_one <name> <trainer options>: trains, scores and downloads one network.
 train_one() {
-    local name=$1 options=$2 failed=0 only="" skip="" words=()
+    local name=$1 options=$2 failed=0 only="" skip="" words=() checkpoint="" fetched=""
     echo
     echo "=== $name: $options"
     # --only-data and --skip-data are for the job, not for the trainer.
@@ -240,8 +245,16 @@ train_one() {
             continue
         fi
         failed=0
-        grep -v '^RAW \|^DONE ' "$STAGE/status.txt" | tail -1 || true
+        grep -v '^RAW \|^DONE \|^CHECKPOINT ' "$STAGE/status.txt" | tail -1 || true
         if grep -q '^DONE ' "$STAGE/status.txt"; then break; fi
+        checkpoint=$(awk '$1 == "CHECKPOINT" { print $2 }' "$STAGE/status.txt")
+        if [ -n "$checkpoint" ] && [ "$checkpoint" != "$fetched" ]; then
+            if colab_call 300 download -s "$SESSION" "$checkpoint" "$STAGE/partial.nnue" > /dev/null 2>&1; then
+                mv "$STAGE/partial.nnue" "$OUT/$name.partial.nnue"
+                fetched=$checkpoint
+                echo "$(date '+%H:%M') saved $(basename "$(dirname "$checkpoint")") as $name.partial.nnue"
+            fi
+        fi
     done
 
     retry 2 colab_call 300 download -s "$SESSION" /content/train.log "$OUT/$name.train.log" > /dev/null || true
@@ -251,6 +264,7 @@ train_one() {
     fi
 
     retry 3 colab_call 600 download -s "$SESSION" "/content/checkpoints/$name.nnue" "$OUT/$name.nnue" > /dev/null
+    rm -f "$OUT/$name.partial.nnue"
     retry 3 colab_call 600 download -s "$SESSION" "$(awk '$1 == "RAW" { print $2 }' "$STAGE/status.txt")" \
         "$OUT/$name.raw.bin" > /dev/null
     if [ "$HELD" -gt 0 ]; then
