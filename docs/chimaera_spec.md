@@ -389,6 +389,10 @@ Results so far:
   AVX-512 VNNI before shipping that binary.
 - Step 4 reports 0 failures over 275 root positions in every one of those
   configurations.
+- Steps 3 and 4 were repeated for AVX2 and AVX-512 without VNNI on the same
+  kind of Xeon with a network trained on 4.9 million positions, after the
+  build change that assembles the embedded network on every build: identical
+  on all 22,039 positions, 0 failures, and the same node count in `bench`.
 - On that Xeon, idle, AVX-512 without VNNI is no faster than AVX2: the same
   evaluations per second within the noise, and 4% fewer nodes per second in
   `bench` over three alternating rounds (473 to 496 thousand against 497 to
@@ -399,15 +403,16 @@ Results so far:
 
 ## Measured cost and value
 
-December 2026, on generation-0 data (Thrawn self-play at 2000 nodes plus
-rescored CCRL games, labelled by the previous network).
+December 2026, on generation-0 data: Thrawn self-play at 2000 and then 400
+nodes, rescored CCRL games, and positions off the games, all labelled by the
+previous network.
 
 A warning about the losses. The first self-play run repeated its games (a
 seeding bug, since fixed) and its hold-out files were copies of training
 games, so everything measured on that hold-out has been thrown away. The
-numbers below use a hold-out that shares no game with the training data: four
-files of rescored CCRL games (wins, losses and draws) and two chunks of fresh
-self-play, 133,212 positions.
+numbers below are from files that share no game with the training data, at
+one sigmoid scale (K = 268) for every network: a loss at each network's own
+scale cannot be compared across networks.
 
 **Speed in a real search.** `bench`, one thread, AMD EPYC 7B12 (AVX2), every
 engine on the same machine; evaluation time measured with one timer around
@@ -426,31 +431,64 @@ The tree walk of step 5 flatters the complete network: every node is
 evaluated one move after its parent and the encoder cache stays warm. A search
 skips nodes, starts each iteration cold, and wanders across pawn structures.
 
-**How good the networks are.** Squared error against the search score on that
-hold-out, at the scale the networks were trained with (K = 162):
+**How good the networks are.** Squared error of `sigmoid(eval / K)` against
+the label:
 
-| evaluation | trained on | error |
-|---|---|---|
-| always 0.5 | | 0.0815 |
-| Chimaera 768, complete | 0.57 million positions, about 6,500 games | 0.0370 |
-| Chimaera 768, piece-square block only | the same | 0.0371 |
-| previous network, static evaluation | far more | 0.0077 |
+| evaluation | trained on | self-play, 2000 nodes | self-play, 400 nodes | rescored CCRL | tree samples | wrong sign |
+|---|---|---|---|---|---|---|
+| previous network, static | far more | 0.0042 | 0.0046 | 0.0044 | (its own label) | 4.1% |
+| c1 | 0.57 M game positions | 0.0255 | 0.0347 | 0.0135 | 0.0384 | 26.7% |
+| c2 | 4.9 M game positions | 0.0112 | 0.0109 | 0.0126 | 0.0102 | 14.4% |
+| c3, games only | 11.4 M game positions | 0.0090 | 0.0088 | 0.0113 | 0.0075 | 11.5% |
+| c3 | the same and 14.0 M positions off the games | 0.0064 | 0.0064 | 0.0077 | 0.0037 | 8.0% |
+| c3, piece-square block only | the same | 0.0067 | 0.0069 | 0.0081 | 0.0040 | 8.7% |
 
-With that little data the network has learned less than half of what there is
-to learn. On unseen self-play it gets the sign of the evaluation wrong for a
-quarter of the positions scored between 50 and 400 cp, and its output grows
-only 0.28 cp for every cp of score. Twenty, sixty and 150 passes over the data
-give an error of 0.0377, 0.0370 and 0.0404: the schedule is not the limit, the
-number of games is.
+The first three columns are game positions against their search score
+(95,648, 318,179 and 37,564 positions). "Tree samples" are 200,000 positions
+the previous network's searches evaluated, against its static evaluation.
+"Wrong sign" is the share of the 2000-node positions scored between 50 and
+400 cp to which the network gives the other sign. "c3" and "c3, games only"
+had about the same number of position visits (203 and 227 million).
 
-**What each block buys** is therefore not known yet. With and without the
-tension block and the encoder the error is the same to three digits, which
-says only that neither can be measured on 6,500 games. The cost side is in the
-table above: tension takes about 14% of the evaluation time and the encoder
-about 21%. Train both variants again when the data is a hundred times larger,
-and let games, not loss, decide: the loss is measured on quiet positions only
-(the training filter drops positions whose best move is a capture), which is
-where tension has least to say.
+Positions off the games are what `chimaera/colab/README.md` calls positions
+that cost no search: random walks, tree samples and principal variations,
+labelled with the previous network's static evaluation. They cost about 4% of
+the self-play speed, and with them the error on *game* positions falls by 27
+to 32%: more than the step from 4.9 to 11.4 million game positions bought.
+
+**In play.** fastchess, 2+0.02 s, one thread, 32 MB hash, Apple M3, openings
+from the book; every binary checked to evaluate like its network first.
+
+| match | games | score | Elo |
+|---|---|---|---|
+| c2 against the previous engine and network | 40 | +0 =0 -40 | |
+| c3 against the previous engine and network | 40 | +0 =9 -31 | -359 +/- 150 |
+| c3 against c3, games only | 60 | +33 =25 -2 | +199 +/- 57 |
+| c3 against c3, piece-square block only | 60 | +16 =30 -14 | +12 +/- 67 |
+| c2 against the previous engine at a tenth of the time | 20 | +3 =6 -11 | |
+| c3 against the previous engine at a tenth of the time | 40 | +24 =12 -4 | |
+
+From c2 to c3 the data grew fivefold and the score against the previous
+engine went from nothing in 40 games to 4.5 points; the error is still falling
+steeply with data. Most of that data carries the previous network's static
+evaluation, so the most such a network can do is approach that evaluation.
+Passing it is for the generations after, which train on searches of their own.
+
+**What each block buys.** Tension and the pawn gate together lower the error
+by 5 to 7% on every hold-out and cost a fifth of the speed (`bench` on the M3:
+1.49 million nodes per second with them, 1.93 without, 1.71 for the previous
+engine; the AVX2 table above says the same). At 25 million positions the two
+cancel: 16 wins to 14 in 60 games. The loss is measured on quiet positions
+only (the training filter drops positions whose best move is a capture), which
+is where tension has least to say, so games are the measure, and 60 of them
+cannot see a difference under about 60 Elo.
+
+**What did not help.** Three more passes over the game positions alone, at a
+fifth of the learning rate, after training on everything (worse on every
+hold-out). Leaving the game result out of the target (`--wdl 0`): lower error
+against scores, higher against results, 17 wins to 12 in 60 games, which is
+nothing. A result weight of 0.3 instead of 0.1, and a batch of 16384 instead
+of 2048, were both worse at 4.9 million positions.
 
 ## Training
 
@@ -486,10 +524,11 @@ out, and reports each network's loss on them.
 - **Optimiser**: AdamW, linear warmup then cosine decay.
 - The tension block starts at zero, so training begins as a plain piece-square
   network and learns tension as a correction.
-- **Schedule.** Not settled. On 0.57 million positions 20 to 60 passes at
-  batch 512 were equally good and 150 were worse; a larger dataset will want a
-  larger batch and fewer passes. Compare a few settings on the hold-out every
-  time the dataset grows by a large factor.
+- **Schedule.** `--batch-size 2048 --wdl 0.1`, eight passes at 25 million
+  positions, fewer as the data grows. The trainer's default batch of 16384 is
+  for datasets where steps are plentiful: at 4.9 million positions it left the
+  network 13% worse than 2048 for the same number of position visits. A T4
+  trains 0.56 million positions per second at 2048 and 0.85 at 16384.
 - **Repeated games.** Look at the `repeated` lines of `inspect stats` before
   training, and keep whole games, not positions, out of the hold-out. See
   `chimaera/colab/README.md`.
