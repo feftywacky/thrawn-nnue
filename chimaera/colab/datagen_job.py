@@ -18,6 +18,12 @@ Optional inputs: /content/book.epd (opening positions for part of the games)
 and /content/games.txt (existing games to rescore before self-play starts; see
 scripts/pgn_to_games.py).
 
+With THRAWN_WALKS above zero every self-play chunk NAME.vf comes with
+NAME.walk.vf: positions a few random moves off the games, labelled with the
+network's static evaluation (the engine's `walks` option). With
+THRAWN_TREE_RATE above zero it comes with NAME.tree.vf: every so-many-th
+position the searches evaluated, with that evaluation (`treerate`).
+
 For a dry run off Colab, THRAWN_ROOT replaces /content, THRAWN_ARCH the
 detected build target and THRAWN_WORKERS the worker count.
 """
@@ -70,9 +76,18 @@ while [ ! -e "$ROOT/STOP" ]; do
         chunk=$((chunk + 1))
         name=$(printf '%s-w%02d-%04d' "$THRAWN_TAG" "$worker" "$chunk")
         seed=$((THRAWN_SEED + worker * 1000003 + chunk))
+        walk_args=""
+        if [ "${THRAWN_WALKS:-0}" -gt 0 ]; then
+            walk_args="walkout $ROOT/work/$name.walk.vf walks $THRAWN_WALKS walklen $THRAWN_WALK_LENGTH"
+        fi
+        if [ "${THRAWN_TREE_RATE:-0}" -gt 0 ]; then
+            walk_args="$walk_args treeout $ROOT/work/$name.tree.vf treerate $THRAWN_TREE_RATE"
+        fi
         nice -n 19 "$ROOT/bin/thrawn" datagen selfplay out "$ROOT/work/$name.vf" \
             seconds "$THRAWN_CHUNK_SECONDS" nodes "$THRAWN_NODES" seed "$seed" hash 16 \
-            $THRAWN_BOOK_ARGS > "$ROOT/logs/$name.log" 2>&1 \
+            $THRAWN_BOOK_ARGS $walk_args > "$ROOT/logs/$name.log" 2>&1 \
+            && { [ ! -e "$ROOT/work/$name.walk.vf" ] || mv "$ROOT/work/$name.walk.vf" "$ROOT/data/$name.walk.vf"; } \
+            && { [ ! -e "$ROOT/work/$name.tree.vf" ] || mv "$ROOT/work/$name.tree.vf" "$ROOT/data/$name.tree.vf"; } \
             && mv "$ROOT/work/$name.vf" "$ROOT/data/$name.vf" \
             || sleep 5
     fi
@@ -154,6 +169,9 @@ def setup():
         THRAWN_CHUNK_SECONDS=setting("THRAWN_CHUNK_SECONDS", "600"),
         THRAWN_SEED=setting("THRAWN_SEED", str(int(time.time()) % 1_000_000_000)),
         THRAWN_BOOK_ARGS=f"book {book}" if book.exists() else "",
+        THRAWN_WALKS=setting("THRAWN_WALKS", "0"),
+        THRAWN_WALK_LENGTH=setting("THRAWN_WALK_LENGTH", "4"),
+        THRAWN_TREE_RATE=setting("THRAWN_TREE_RATE", "0"),
     )
     WORKER.write_text(WORKER_SCRIPT)
     for worker in range(workers):
@@ -163,7 +181,9 @@ def setup():
     time.sleep(2)
     print(f"started {workers_alive()} workers: tag {environment['THRAWN_TAG']}, "
           f"{environment['THRAWN_NODES']} nodes, seed {environment['THRAWN_SEED']}, "
-          f"book {'yes' if book.exists() else 'no'}")
+          f"book {'yes' if book.exists() else 'no'}, "
+          f"walks {environment['THRAWN_WALKS']} x {environment['THRAWN_WALK_LENGTH']}, "
+          f"tree rate {environment['THRAWN_TREE_RATE']}")
 
 
 def status():
