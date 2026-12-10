@@ -94,7 +94,7 @@ pod_ssh 120 "cd $REMOTE && test -s tune_job.sh && test -s job.env && (setsid noh
 
 report() {
     pod_ssh 60 "cd $REMOTE; tail -n 1 status.log 2> /dev/null; grep -a '^batch' spsa.log 2> /dev/null | tail -n 1; \
-        newest=\$(ls -t pick.log check.log final.log 2> /dev/null | head -n 1); \
+        newest=\$(ls -t probe.log pick.log check.log final.log 2> /dev/null | head -n 1); \
         if [ -n \"\$newest\" ]; then grep -a '^Games:' \"\$newest\" | tail -n 1 | sed \"s/^/\$newest /\"; fi; \
         if [ -e EXIT ]; then echo \"EXIT \$(cat EXIT)\"; fi" < /dev/null
 }
@@ -115,7 +115,7 @@ while :; do
     [ -z "$CODE" ] || break
 done
 
-for file in status.log setup.log job.out spsa.log spsa.json chosen.txt pick.log check.log final.log pick.pgn check.pgn final.pgn; do
+for file in status.log setup.log job.out spsa.log spsa.json chosen.txt probe.log probe.pgn pick.log check.log final.log pick.pgn check.pgn final.pgn; do
     vm_download 300 "$REMOTE/$file" "$OUT/$file" 2> /dev/null || true
 done
 echo "---- $OUT/status.log"

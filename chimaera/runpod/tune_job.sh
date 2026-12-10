@@ -3,6 +3,8 @@
 # runs the steps tune.sh asked for, one after another. Settings come from
 # job.env beside this script, and everything is written beside it.
 #
+#   probe   the build against itself, every worker busy: stops if games are
+#           lost on the clock
 #   pick    tune-a against tune-b, two networks in the same tuning build; the
 #           one that scores better is the one tuned (PICK_GAMES, 0 skips)
 #   spsa    tools/spsa.py on the chosen build (SPSA_GAMES, 0 skips)
@@ -66,11 +68,11 @@ build tune-a tune-src.tar.gz a.nnue TUNE=1
 [ ! -f base.nnue ] || build base base-src.tar.gz base.nnue
 say "$CPUS CPUs, $WORKERS games at a time"
 
-match() {  # match <name> <games> <fastchess engine arguments...>
-    local name=$1 games=$2
-    shift 2
-    say "$name: $games games at $TC_MATCH"
-    "$FASTCHESS" "$@" -each tc="$TC_MATCH" option.Hash=32 option.Threads=1 \
+match() {  # match <name> <games> <time control> <fastchess engine arguments...>
+    local name=$1 games=$2 tc=$3
+    shift 3
+    say "$name: $games games at $tc"
+    "$FASTCHESS" "$@" -each tc="$tc" option.Hash=32 option.Threads=1 \
         -openings file="$ROOT/book.epd" format=epd order=random -srand "${SEED:-1}" \
         -rounds $(( games / 2 )) -games 2 -repeat -concurrency "$WORKERS" -recover -ratinginterval 50 \
         -pgnout file="$ROOT/$name.pgn" > "$name.log" 2>&1 || die "$name: fastchess failed"
@@ -78,9 +80,18 @@ match() {  # match <name> <games> <fastchess engine arguments...>
     say "$name: $(grep -a '^Elo:' "$name.log" | tail -n 1) | $(grep -a '^Games:' "$name.log" | tail -n 1)"
 }
 
+# Before anything is trusted to this machine: one round of the build against
+# itself at the tuning's time control, every worker busy. Games lost on the
+# clock or to a crash mean the machine is overbooked at this many workers, and
+# a tuning run on top of that would be tuning noise.
+match probe $(( 2 * WORKERS )) "$TC_SPSA" -engine cmd="$ROOT/bin/tune-a" name=one -engine cmd="$ROOT/bin/tune-a" name=two
+abnormal=$(grep -a '^\[Termination' probe.pgn | grep -avc '"normal"')
+say "probe: $abnormal of $(( 2 * WORKERS )) games ended on the clock or abnormally"
+[ "$abnormal" -le $(( WORKERS / 10 )) ] || die "too many games lost on the clock: fewer --workers or a slower time control"
+
 CHOSEN=tune-a
 if [ "$PICK_GAMES" -gt 0 ] && [ -x bin/tune-b ]; then
-    match pick "$PICK_GAMES" -engine cmd="$ROOT/bin/tune-a" name=a -engine cmd="$ROOT/bin/tune-b" name=b
+    match pick "$PICK_GAMES" "$TC_MATCH" -engine cmd="$ROOT/bin/tune-a" name=a -engine cmd="$ROOT/bin/tune-b" name=b
     points=$(grep -a '^Games:' pick.log | tail -n 1 | sed -n 's/.*(\([0-9.]*\) %).*/\1/p')
     if python3 -c "import sys; sys.exit(0 if float('${points:-50}') < 50 else 1)"; then CHOSEN=tune-b; fi
     say "pick: a scored ${points:-?} %, tuning $CHOSEN"
@@ -104,10 +115,10 @@ for name, value in json.load(open("spsa.json"))["values"].items():
 fi
 
 if [ "$CHECK_GAMES" -gt 0 ] && [ "${#TUNED[@]}" -gt 0 ]; then
-    match check "$CHECK_GAMES" -engine cmd="$ROOT/bin/$CHOSEN" name=tuned "${TUNED[@]}" -engine cmd="$ROOT/bin/$CHOSEN" name=default
+    match check "$CHECK_GAMES" "$TC_MATCH" -engine cmd="$ROOT/bin/$CHOSEN" name=tuned "${TUNED[@]}" -engine cmd="$ROOT/bin/$CHOSEN" name=default
 fi
 if [ "$FINAL_GAMES" -gt 0 ] && [ -x bin/base ]; then
-    match final "$FINAL_GAMES" -engine cmd="$ROOT/bin/$CHOSEN" name=tuned ${TUNED[@]+"${TUNED[@]}"} -engine cmd="$ROOT/bin/base" name=base
+    match final "$FINAL_GAMES" "$TC_MATCH" -engine cmd="$ROOT/bin/$CHOSEN" name=tuned ${TUNED[@]+"${TUNED[@]}"} -engine cmd="$ROOT/bin/base" name=base
 fi
 say "all steps done"
 finish 0
