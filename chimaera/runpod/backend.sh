@@ -96,6 +96,16 @@ vm_start() {
         sleep 300
     done
 
+    pod_attach "$created"
+}
+
+# pod_attach [what `pod create --wait` printed]: finds the ssh address of
+# $POD, waits for the key to be accepted and starts the pod's own deadline.
+# Also the way in for a pod that was not created here: the CLI cannot choose
+# a CPU pod's type or size, so those are created elsewhere (the connector's
+# create-pod, or the console) and handed over by id (tune.sh --pod).
+pod_attach() {
+    local created=${1:-} info attempt root
     # The address is the "ssh" object of what `pod create --wait` prints, and
     # of `pod get` after that. (`ssh info` has kept answering "pod not ready:
     # no container reported yet" for half an hour about pods whose sshd was

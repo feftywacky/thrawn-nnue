@@ -66,3 +66,37 @@ After a run, `runpodctl pod list --all` should show nothing left of it.
 
 `--gpu-wait MINUTES` retries the creation every five minutes when the GPU type
 is out of stock. Secure Cloud is the CLI's default and is what this uses.
+
+## Training from binpacks
+
+`runpod/train_binpack.sh` trains on binpacks the pod downloads itself (public
+training sets), so nothing large passes
+through this machine:
+
+```bash
+runpod/train_binpack.sh --gpu "NVIDIA RTX PRO 4500 Blackwell" --name chimaera-10b --out nets/10b \
+    --url https://HOST/nodes5000pv2_UHO.binpack \
+    --superbatches 600 -- --scale 400 --wdl 0.0 --threads 12 --buffer-mb 16384 --save-rate 100
+```
+
+Measured on an RTX PRO 4500 (32 GB): 5.2 million positions a second with the
+GPU 97% busy, so 10 billion positions take 32 minutes; the 40 GB file
+downloads in six minutes. `--resume-net FILE.nnue` fine-tunes an exported
+network: `inspect unquantise` rebuilds its float weights, and the pod checks
+that they export back to the same bytes before it trains.
+
+A network trained at `--scale 400` on this data scores about 1.85 times what
+thrawn-nn-2 does on the same positions. The search's margins are in
+centipawns, so the scale in the network's header (bytes 36 to 39) has to come
+down to match: 214 played level with thrawn-nn-2, 400 lost 139 Elo.
+
+## Tuning search constants
+
+`runpod/tune.sh` runs the engine's `tools/spsa.py` (branch `search-tune`,
+`make TUNE=1`) on a CPU pod, with matches before and after, and
+`runpod/tune_job.sh` is the pod's side of it. The CLI cannot choose a CPU
+pod's type or size, so the pod is created first (the connector's create-pod
+with `cpu: {id, vcpuCount}`, template `runpod-torch-v280` for its sshd and
+compiler) and handed over with `--pod`; from then on the script owns it and
+removes it. `tune_job.sh` also runs off a pod for a dry run: its header says
+how.
