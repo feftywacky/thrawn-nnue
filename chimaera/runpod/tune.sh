@@ -54,7 +54,8 @@ trap 'vm_stop; rm -rf "$STAGE"' EXIT
 pod_attach || exit 75
 
 STARTED=$(date +%s)
-CPUS=$(pod_ssh 60 "getconf _NPROCESSORS_ONLN" < /dev/null) || exit 1
+# nproc counts the CPUs the pod may use; getconf counts the host's (192 on a 32-vCPU pod).
+CPUS=$(pod_ssh 60 "nproc" < /dev/null) || exit 1
 # Leaves an eighth of the CPUs to fastchess and the system.
 [ -n "$WORKERS" ] || WORKERS=$(( CPUS * 7 / 8 ))
 echo "pod $POD: $CPUS CPUs, $WORKERS games at a time"

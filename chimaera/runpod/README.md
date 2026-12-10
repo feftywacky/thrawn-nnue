@@ -100,3 +100,11 @@ with `cpu: {id, vcpuCount}`, template `runpod-torch-v280` for its sshd and
 compiler) and handed over with `--pod`; from then on the script owns it and
 removes it. `tune_job.sh` also runs off a pod for a dry run: its header says
 how.
+
+Measured on a `cpu3c` pod with 32 vCPUs (0.96 USD an hour) and 28 workers: no
+game of the probe round lost on the clock; 20,000 SPSA games at 5+0.05 took
+166 minutes and a 2,000-game match at 8+0.08 took 29, so the run of
+2026-12-10 cost 3.20 USD. Its result is the reason not to repeat it lightly:
+no constant moved by as much as one final step, and the tuned values scored
++0.7 +/- 6.6 Elo against the defaults over 2,000 games
+(`data/chimaera/tune/10b-s214/`). The constants were left as they are.

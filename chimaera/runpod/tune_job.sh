@@ -39,7 +39,7 @@ finish() {
 }
 die() { say "FAILED: $*"; finish 1; }
 
-CPUS=$(getconf _NPROCESSORS_ONLN)
+CPUS=$(nproc 2> /dev/null || getconf _NPROCESSORS_ONLN)
 for tool in g++ make git python3; do
     command -v "$tool" > /dev/null && continue
     { apt-get update -qq && apt-get install -y -qq g++ make git python3; } >> setup.log 2>&1 || die "could not install $tool"
