@@ -425,6 +425,39 @@ fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
     println!("mean |eval - score|  {:.1} cp (both clamped to 2000)", abs_error / n);
 }
 
+/// Writes `<dir>/optimiser_state/weights.bin`, the file `train --resume <dir>`
+/// loads, from an exported network: labelled float arrays in bullet's format
+/// (name, newline, count as a little-endian u64, the floats).
+fn unquantise(net_path: &str, dir: &str) {
+    let net = QuantNet::from_bytes(&std::fs::read(net_path).expect("network file")).expect("network");
+    let mut bytes = Vec::new();
+    let weights = net.to_float_weights();
+    // raw.bin as the trainer writes it (the factoriser last), which `compare`
+    // and `eval-raw` read: a check of the conversion that needs no GPU.
+    let raw: Vec<u8> = weights
+        .iter()
+        .filter(|(name, _)| *name != "l0f")
+        .chain(weights.iter().filter(|(name, _)| *name == "l0f"))
+        .flat_map(|(_, values)| values.iter().flat_map(|v| v.to_le_bytes()))
+        .collect();
+    std::fs::create_dir_all(dir).expect("output directory");
+    std::fs::write(std::path::Path::new(dir).join("raw.bin"), raw).expect("raw file");
+    for (name, values) in weights {
+        let largest = values.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        println!("{name:5} {:9} values, largest magnitude {largest:.4}", values.len());
+        bytes.extend_from_slice(name.as_bytes());
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&(values.len() as u64).to_le_bytes());
+        for value in values {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    let state = std::path::Path::new(dir).join("optimiser_state");
+    std::fs::create_dir_all(&state).expect("output directory");
+    std::fs::write(state.join("weights.bin"), bytes).expect("weights file");
+    println!("wrote {}", state.join("weights.bin").display());
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -437,6 +470,7 @@ fn main() {
         Some("eval") if args.len() == 2 => eval(&args[1]),
         Some("eval-raw") if args.len() == 3 => eval_raw(&args[1], args[2].parse().expect("scale")),
         Some("compare") if args.len() == 4 => compare(&args[1], &args[2], &args[3]),
+        Some("unquantise") if args.len() == 3 => unquantise(&args[1], &args[2]),
         Some("loss") if args.len() > 3 => loss(&args[1], args[2].parse().expect("wdl"), &args[3..]),
         _ => {
             eprintln!(
@@ -444,7 +478,8 @@ fn main() {
                  | fit-scale <file.vf>... \
                  | dump <file.vf> <n> | features < fens \
                  | eval <net.nnue> [< fens] | eval-raw <raw.bin> <scale> [< fens] \
-                 | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>..."
+                 | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>... \
+                 | unquantise <net.nnue> <dir>"
             );
             std::process::exit(2);
         }

@@ -279,6 +279,57 @@ impl QuantNet {
         })
     }
 
+    /// Float weights, by the trainer's names, that export to this network: the
+    /// inverse of `saved_format` in train.rs up to rounding, for `train --resume`
+    /// when only the `.nnue` file of a network is left.
+    ///
+    /// The exported piece-square weight is the sum of a per-bucket weight and a
+    /// factoriser shared by the king buckets, each kept within +-0.99 by the
+    /// trainer. The factoriser returned is the mean over the buckets, moved
+    /// where that is needed for both parts to stay in range.
+    pub fn to_float_weights(&self) -> Vec<(&'static str, Vec<f32>)> {
+        fn floats<T: Copy + Into<f64>>(values: &[T], one: f64) -> Vec<f32> {
+            values.iter().map(|&v| (v.into() / one) as f32).collect()
+        }
+        const RANGE: f64 = 0.99;
+        let plane = KPS_PLANE * ACC;
+        let merged: Vec<f64> = self.l0w.iter().map(|&v| f64::from(v) / f64::from(QA)).collect();
+        let mut l0f = vec![0.0f32; plane];
+        let mut l0w = vec![0.0f32; N_L0W];
+        for j in 0..plane {
+            let column = (0..KING_BUCKETS).map(|bucket| merged[bucket * plane + j]);
+            let (min, max) = column.clone().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+            let mean = column.sum::<f64>() / KING_BUCKETS as f64;
+            let (lo, hi) = ((max - RANGE).max(-RANGE), (min + RANGE).min(RANGE));
+            let shared = if lo <= hi { mean.clamp(lo, hi) } else { ((min + max) / 2.0).clamp(-RANGE, RANGE) };
+            l0f[j] = shared as f32;
+            for bucket in 0..KING_BUCKETS {
+                l0w[bucket * plane + j] = (merged[bucket * plane + j] - shared) as f32;
+            }
+        }
+        let l2_rows = OUTPUT_BUCKETS * L2;
+        let mut l2w = floats(&self.l2w, f64::from(Q2));
+        for value in &mut l2w[L1 * l2_rows..2 * L1 * l2_rows] {
+            *value = (f64::from(*value) / (L1_CRELU_ONE / L1_SQR_ONE)) as f32;
+        }
+        vec![
+            ("l0w", l0w),
+            ("l0f", l0f),
+            ("l0b", floats(&self.l0b, f64::from(QA))),
+            ("tenw", floats(&self.tenw, f64::from(QA))),
+            ("pk1w", floats(&self.pk1w, f64::from(QA))),
+            ("pk1b", floats(&self.pk1b, f64::from(QA))),
+            ("pk2w", floats(&self.pk2w, PK2_SCALE)),
+            ("pk2b", floats(&self.pk2b, f64::from(QA << PK_OUT_SHIFT))),
+            ("l1w", floats(&self.l1w, f64::from(Q1))),
+            ("l1b", floats(&self.l1b, L1_ONE)),
+            ("l2w", l2w),
+            ("l2b", floats(&self.l2b, f64::from(Q2) * L1_CRELU_ONE)),
+            ("l3w", floats(&self.l3w, f64::from(Q3))),
+            ("l3b", floats(&self.l3b, f64::from(Q3) * L1_CRELU_ONE)),
+        ]
+    }
+
     pub fn evaluate(&self, board: &Board) -> i32 {
         self.trace(board).cp
     }
