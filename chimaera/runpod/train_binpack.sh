@@ -54,7 +54,7 @@ for url in "${URLS[@]}"; do
     DATA="${DATA:+$DATA,}data/$(basename "$url")"
 done
 
-export RUNPOD_DEADLINE_SECONDS=$(printf '%.0f' "$(echo "$HOURS * 3600" | bc -l)")
+export RUNPOD_DEADLINE_SECONDS=$(python3 -c "print(round($HOURS * 3600))")
 source "$HERE/../runpod/backend.sh"
 trap 'vm_stop; rm -rf "$STAGE"' EXIT
 
@@ -137,7 +137,7 @@ if [ "$CODE" = 0 ] && vm_download 600 "$REMOTE/checkpoints/$NAME.nnue" "$OUT/$NA
     rm -f "$OUT/$NAME.partial.nnue"
     vm_download 900 "$REMOTE/checkpoints/$NAME-$SUPERBATCHES/optimiser_state/weights.bin" "$OUT/$NAME.weights.bin" \
         || echo "the float weights did not download; the network did"
-    echo "network: $OUT/$NAME.nnue ($(stat -f %z "$OUT/$NAME.nnue") bytes) after $(( ($(date +%s) - STARTED) / 60 )) minutes"
+    echo "network: $OUT/$NAME.nnue ($(wc -c < "$OUT/$NAME.nnue" | tr -d ' ') bytes) after $(( ($(date +%s) - STARTED) / 60 )) minutes"
 else
     echo "training ended with exit ${CODE:-?}; see $OUT/$NAME.train.log"
     exit 1

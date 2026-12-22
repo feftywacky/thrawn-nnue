@@ -20,7 +20,7 @@ costs, so list only types whose price is acceptable.
 ## Once
 
 ```bash
-brew install runpod/runpodctl/runpodctl
+brew install runpod/runpodctl/runpodctl   # Linux: the release binary, github.com/runpod/runpodctl
 runpodctl doctor          # asks for an API key (console.runpod.io/user/settings) and registers an ssh key
 runpodctl user            # prints the account and its balance when the key works
 runpodctl ssh list-keys   # the key must be registered before a pod is created
@@ -92,7 +92,7 @@ down to match: 214 played level with thrawn-nn-2, 400 lost 139 Elo.
 
 ## Tuning search constants
 
-`runpod/tune.sh` runs the engine's `tools/spsa.py` (branch `search-tune`,
+`runpod/tune.sh` runs the engine's `tools/spsa.py` (branch `selfplay-nnue`,
 `make TUNE=1`) on a CPU pod, with matches before and after, and
 `runpod/tune_job.sh` is the pod's side of it. The CLI cannot choose a CPU
 pod's type or size, so the pod is created first (the connector's create-pod

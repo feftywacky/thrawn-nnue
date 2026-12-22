@@ -123,7 +123,7 @@ fi
 
 job setup 900
 
-DEADLINE=$(( $(date +%s) + $(printf '%.0f' "$(echo "$HOURS * 3600" | bc -l)") ))
+DEADLINE=$(( $(date +%s) + $(python3 -c "print(round($HOURS * 3600))") ))
 FAILED=0
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
     REMAINING=$(( DEADLINE - $(date +%s) ))

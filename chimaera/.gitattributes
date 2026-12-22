@@ -1,0 +1,4 @@
+# The launchers send a pod or VM the crate with git archive; the networks stay home.
+nets/ export-ignore
+results/ export-ignore
+book.epd export-ignore

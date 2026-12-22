@@ -2,3 +2,5 @@ target*/
 checkpoints/
 *.vf
 *.nnue
+# The networks worth keeping in the repository (nets/README.md)
+!nets/*.nnue

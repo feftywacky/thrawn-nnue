@@ -502,6 +502,46 @@ against scores, higher against results, 17 wins to 12 in 60 games, which is
 nothing. A result weight of 0.3 instead of 0.1, and a batch of 16384 instead
 of 2048, were both worse at 4.9 million positions.
 
+## Trained on public data
+
+The networks above were small experiments on the engine's own positions.
+These were trained from scratch on `nodes5000pv2_UHO.binpack`, the public set
+thrawn-nn-2 was trained on, with `chimaera/runpod/train_binpack.sh`:
+`--scale 400 --wdl 0`, batch 16384, cosine decay from 1e-3 to 1e-5 over the
+whole run.
+
+| network | position visits | training time | final running loss |
+|---|---|---|---|
+| 10b | 10.1 billion | 32 min | 0.00579 |
+| 50b | 50.3 billion | 161 min | 0.00554 |
+
+Times are for one RTX PRO 4500 (5.2 million positions a second). Matches at
+8+0.08 s, one thread, 32 MB hash, no time losses; `chimaera/results/` has the
+summaries:
+
+| match | games | Elo |
+|---|---|---|
+| **50b (scale 214) against v3.3 with thrawn-nn-2** | 1000 | **+34.9 +/- 10.4** |
+| 50b (214) against 10b (214) | 2000 | +15.5 +/- 7.7 |
+| 10b (214) against v3.3 with thrawn-nn-2 | 200 | +10 +/- 27 |
+| 10b (175) against v3.3 with thrawn-nn-2 | 200 | +10 +/- 25 |
+| 10b (400) against v3.3 with thrawn-nn-2 | 200 | -139 +/- 35 |
+| 10b fine-tuned on a second public set (240) against 10b (214) | 200 | -35 +/- 28 |
+| 10b with tuned search constants against the defaults | 2000 | +0.7 +/- 6.6 |
+
+- **Output scale.** Trained at 400 the network scores about 1.85 times what
+  thrawn-nn-2 does on quiet positions, and the search's margins are in
+  centipawns. The header's scale has to come down to match. Strength is flat
+  between 175 and 214.
+- **A second public set did not help.** 5 billion position visits at a quarter of the learning
+  rate, same target. It was matched at scale 240 only.
+- **Tuning the search constants did not help.** 20,000 SPSA games at 5+0.05
+  over 32 constants and the output scale (`tools/spsa.py` in the engine) moved
+  none of them by one final step (`chimaera/results/spsa-10b-s214.json`).
+  The constants were left alone.
+- **Not measured**: longer time controls, more than one thread, and 50b at
+  any other scale.
+
 ## Training
 
 ```bash
