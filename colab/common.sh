@@ -1,13 +1,17 @@
-# Shared by the Colab drivers. Source it; do not run it.
+# Shared by the drivers in colab/ and runpod/. Source it; do not run it.
+
+# with_deadline <seconds> <command...>: kills the command at its deadline.
+# (perl's alarm stands in for `timeout`, which macOS does not ship.)
+with_deadline() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
 # colab_call <seconds> <colab arguments...>
 # One CLI call that cannot outlive its deadline. The CLI has been seen to stay
 # alive after reporting "Connection was lost", which would stall a driver for
-# good. (perl's alarm stands in for `timeout`, which macOS does not ship.)
+# good.
 colab_call() {
     local deadline=$1
     shift
-    perl -e 'alarm shift; exec @ARGV' "$deadline" colab "$@"
+    with_deadline "$deadline" colab "$@"
 }
 
 # retry <attempts> <command...>: repeats a failing command, a minute apart.

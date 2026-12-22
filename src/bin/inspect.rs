@@ -3,11 +3,11 @@
 //!   inspect stats <file.vf>...       games, positions, results, score spread,
 //!                                    repeated positions; replays every move and
 //!                                    checks it is legal
+//!   inspect count <file.vf>...       kept positions per file and in total, only
 //!   inspect dedup <out.vf> <file.vf>...   copies every distinct game once (a
 //!                                    game repeats another if it has the same
 //!                                    start position and the same moves)
 //!   inspect fit-scale <file.vf>...   sigmoid scale K that best maps score to result
-//!   inspect dump <file.vf> <n>       first n kept positions as "FEN | score | result"
 //!   inspect features                 FENs on stdin -> feature indices, for
 //!                                    comparing against the engine's `nnue features`
 //!   inspect eval <net.nnue>          FENs on stdin (or the built-in probe set)
@@ -17,22 +17,26 @@
 //!                                    integer network over a dataset's positions
 //!   inspect loss <net.nnue> <wdl> <file.vf>...   the training loss of the
 //!                                    integer network on data it was not trained on
+//!   inspect unquantise <net.nnue> <dir>   float weights of an exported network,
+//!                                    for `train --resume <dir>`
 
 use std::{
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, IsTerminal},
 };
-
-use std::io::IsTerminal;
 
 use chimaera::{
     data::should_keep,
     features::{Features, board_from_fen, extract},
     net::{FloatNet, QuantNet},
 };
-use viriformat::dataformat::Game;
+use viriformat::{
+    chess::{board::Board, piece::Colour},
+    dataformat::Game,
+};
 
-fn for_each_game(paths: &[String], mut f: impl FnMut(&Game)) {
+/// Calls `f` for every game until it returns false.
+fn for_each_game(paths: &[String], mut f: impl FnMut(&Game) -> bool) {
     for path in paths {
         let file = File::open(path).unwrap_or_else(|e| panic!("cannot open {path}: {e}"));
         let mut reader = BufReader::with_capacity(1 << 20, file);
@@ -40,7 +44,9 @@ fn for_each_game(paths: &[String], mut f: impl FnMut(&Game)) {
         while !reader.fill_buf().unwrap().is_empty() {
             match Game::deserialise_from(&mut reader, std::mem::take(&mut buffer)) {
                 Ok(game) => {
-                    f(&game);
+                    if !f(&game) {
+                        return;
+                    }
                     buffer = game.into_move_buffer();
                 }
                 Err(e) => {
@@ -52,8 +58,32 @@ fn for_each_game(paths: &[String], mut f: impl FnMut(&Game)) {
     }
 }
 
-fn wdl_value(game: &Game) -> f32 {
-    f32::from(game.initial_position.unpack().2) / 2.0
+/// Calls `f` with the first `limit` positions the training filter keeps, their
+/// scores and their results, both from white's side.
+fn for_each_kept(paths: &[String], limit: usize, mut f: impl FnMut(&Board, i16, f32)) {
+    let mut left = limit;
+    for_each_game(paths, |game| {
+        let (mut board, _, result, _) = game.initial_position.unpack();
+        let result = f32::from(result) / 2.0;
+        for (mv, score) in &game.moves {
+            if left > 0 && should_keep(&board, *mv, score.get(), result) {
+                f(&board, score.get(), result);
+                left -= 1;
+            }
+            board.make_move_simple(*mv);
+        }
+        left > 0
+    });
+}
+
+fn load_quant(path: &str) -> QuantNet {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+    QuantNet::from_bytes(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+fn load_float(path: &str) -> FloatNet {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
+    FloatNet::from_raw(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 fn stats(paths: &[String]) {
@@ -84,10 +114,9 @@ fn stats(paths: &[String]) {
             games += 1;
             positions += game.len() as u64;
             longest = longest.max(game.len());
-            let wdl = wdl_value(game);
-            results[(wdl * 2.0) as usize] += 1;
-
-            let (mut board, _, _, _) = game.initial_position.unpack();
+            let (mut board, _, result, _) = game.initial_position.unpack();
+            results[usize::from(result)] += 1;
+            let wdl = f32::from(result) / 2.0;
             for (mv, score) in &game.moves {
                 let score = score.get();
                 if !board.legal_moves().contains(mv) {
@@ -113,6 +142,7 @@ fn stats(paths: &[String]) {
                 }
                 board.make_move_simple(*mv);
             }
+            true
         });
         kept_per_file.push(kept - kept_before);
     }
@@ -158,16 +188,7 @@ fn count(paths: &[String]) {
     let mut total = 0u64;
     for path in paths {
         let mut kept = 0u64;
-        for_each_game(std::slice::from_ref(path), |game| {
-            let wdl = wdl_value(game);
-            let (mut board, _, _, _) = game.initial_position.unpack();
-            for (mv, score) in &game.moves {
-                if should_keep(&board, *mv, score.get(), wdl) {
-                    kept += 1;
-                }
-                board.make_move_simple(*mv);
-            }
-        });
+        for_each_kept(std::slice::from_ref(path), usize::MAX, |_, _, _| kept += 1);
         println!("FILE {kept} {path}");
         total += kept;
     }
@@ -177,17 +198,7 @@ fn count(paths: &[String]) {
 fn fit_scale(paths: &[String]) {
     // (white-relative score, white-relative result) of every kept position.
     let mut samples: Vec<(f32, f32)> = Vec::new();
-    for_each_game(paths, |game| {
-        let wdl = wdl_value(game);
-        let (mut board, _, _, _) = game.initial_position.unpack();
-        for (mv, score) in &game.moves {
-            let score = score.get();
-            if should_keep(&board, *mv, score, wdl) {
-                samples.push((f32::from(score), wdl));
-            }
-            board.make_move_simple(*mv);
-        }
-    });
+    for_each_kept(paths, usize::MAX, |_, score, result| samples.push((f32::from(score), result)));
     assert!(!samples.is_empty(), "no positions passed the filter");
 
     let mse = |k: f64| -> f64 {
@@ -243,31 +254,13 @@ fn dedup(out: &str, paths: &[String]) {
             written += 1;
             positions += game.len() as u64;
         }
+        true
     });
 
     println!(
         "games {games}, distinct {written} ({:.1}%), positions written {positions}",
         100.0 * written as f64 / games.max(1) as f64
     );
-}
-
-fn dump(path: &str, count: usize) {
-    let mut left = count;
-    for_each_game(&[path.to_string()], |game| {
-        if left == 0 {
-            return;
-        }
-        let wdl = wdl_value(game);
-        let (mut board, _, _, _) = game.initial_position.unpack();
-        for (mv, score) in &game.moves {
-            let score = score.get();
-            if left > 0 && should_keep(&board, *mv, score, wdl) {
-                println!("{board} | {score} | {wdl:.1}");
-                left -= 1;
-            }
-            board.make_move_simple(*mv);
-        }
-    });
 }
 
 fn join(values: &[i32]) -> String {
@@ -302,18 +295,17 @@ fn features() {
 fn fens() -> Vec<String> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
-        return chimaera::PROBE_FENS.iter().map(|s| s.to_string()).collect();
+        return chimaera::PROBE_FENS.map(String::from).to_vec();
     }
     let lines: Vec<String> =
         stdin.lock().lines().map(|l| l.unwrap().trim().to_string()).filter(|l| !l.is_empty()).collect();
-    if lines.is_empty() { chimaera::PROBE_FENS.iter().map(|s| s.to_string()).collect() } else { lines }
+    if lines.is_empty() { chimaera::PROBE_FENS.map(String::from).to_vec() } else { lines }
 }
 
 // "eval <cp> | out <raw> | bucket <b> | l1 <..> | <fen>": the same line the
 // engine prints for `nnue trace`, so the two outputs can be diffed directly.
 fn eval(path: &str) {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
-    let net = QuantNet::from_bytes(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let net = load_quant(path);
     eprintln!("{path}: '{}', eval scale {}", net.name, net.eval_scale);
     for fen in fens() {
         let board = board_from_fen(&fen).unwrap_or_else(|e| panic!("bad FEN '{fen}': {e}"));
@@ -324,8 +316,7 @@ fn eval(path: &str) {
 }
 
 fn eval_raw(path: &str, scale: f32) {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
-    let net = FloatNet::from_raw(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let net = load_float(path);
     for fen in fens() {
         let board = board_from_fen(&fen).unwrap_or_else(|e| panic!("bad FEN '{fen}': {e}"));
         println!("probe {:9.2} cp | {fen}", net.evaluate(&board) * scale);
@@ -336,24 +327,14 @@ fn eval_raw(path: &str, scale: f32) {
 // a non-zero mean error means a scale was folded wrongly on export; the spread
 // is the genuine cost of the integer weights.
 fn compare(raw: &str, nnue: &str, data: &str) {
-    let float = FloatNet::from_raw(&std::fs::read(raw).unwrap()).unwrap_or_else(|e| panic!("{raw}: {e}"));
-    let quant = QuantNet::from_bytes(&std::fs::read(nnue).unwrap()).unwrap_or_else(|e| panic!("{nnue}: {e}"));
+    let float = load_float(raw);
+    let quant = load_quant(nnue);
     let scale = quant.eval_scale as f32;
 
     let mut pairs: Vec<(f64, f64)> = Vec::new();
-    for_each_game(&[data.to_string()], |game| {
-        if pairs.len() >= 20_000 {
-            return;
-        }
-        let wdl = wdl_value(game);
-        let (mut board, _, _, _) = game.initial_position.unpack();
-        for (mv, score) in &game.moves {
-            if should_keep(&board, *mv, score.get(), wdl) {
-                let features = board_from_fen(&board.to_string()).unwrap();
-                pairs.push((f64::from(float.evaluate(&features) * scale), f64::from(quant.evaluate(&features))));
-            }
-            board.make_move_simple(*mv);
-        }
+    for_each_kept(&[data.to_string()], 20_000, |board, _, _| {
+        let board = board_from_fen(&board.to_string()).unwrap();
+        pairs.push((f64::from(float.evaluate(&board) * scale), f64::from(quant.evaluate(&board))));
     });
 
     let n = pairs.len() as f64;
@@ -382,7 +363,7 @@ fn compare(raw: &str, nnue: &str, data: &str) {
 /// one that shows a network memorising its training set.
 fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
     const MAX_POSITIONS: usize = 200_000;
-    let quant = QuantNet::from_bytes(&std::fs::read(nnue).unwrap()).unwrap_or_else(|e| panic!("{nnue}: {e}"));
+    let quant = load_quant(nnue);
     let scale = f64::from(quant.eval_scale);
     let sigmoid = |cp: f64| 1.0 / (1.0 + (-cp / scale).exp());
 
@@ -390,30 +371,18 @@ fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
     // game result alone; then the same for a predictor that always says 0.5.
     let (mut network, mut even) = ([0.0f64; 3], [0.0f64; 3]);
     let (mut count, mut abs_error) = (0usize, 0.0f64);
-    for_each_game(paths, |game| {
-        if count >= MAX_POSITIONS {
-            return;
-        }
-        let wdl = wdl_value(game);
-        let (mut board, _, _, _) = game.initial_position.unpack();
-        for (mv, score) in &game.moves {
-            if should_keep(&board, *mv, score.get(), wdl) {
-                let fen = board.to_string();
-                let white = fen.split(' ').nth(1) == Some("w");
-                let score = if white { f64::from(score.get()) } else { -f64::from(score.get()) };
-                let result = if white { f64::from(wdl) } else { 1.0 - f64::from(wdl) };
-                let eval = f64::from(quant.evaluate(&board_from_fen(&fen).unwrap()));
+    for_each_kept(paths, MAX_POSITIONS, |board, score, result| {
+        let (score, result) = (f64::from(score), f64::from(result));
+        let (score, result) = if board.turn() == Colour::White { (score, result) } else { (-score, 1.0 - result) };
+        let eval = f64::from(quant.evaluate(&board_from_fen(&board.to_string()).unwrap()));
 
-                let targets = [wdl_weight * result + (1.0 - wdl_weight) * sigmoid(score), sigmoid(score), result];
-                for (i, target) in targets.into_iter().enumerate() {
-                    network[i] += (sigmoid(eval) - target).powi(2);
-                    even[i] += (0.5 - target).powi(2);
-                }
-                abs_error += (eval.clamp(-2000.0, 2000.0) - score.clamp(-2000.0, 2000.0)).abs();
-                count += 1;
-            }
-            board.make_move_simple(*mv);
+        let targets = [wdl_weight * result + (1.0 - wdl_weight) * sigmoid(score), sigmoid(score), result];
+        for (i, target) in targets.into_iter().enumerate() {
+            network[i] += (sigmoid(eval) - target).powi(2);
+            even[i] += (0.5 - target).powi(2);
         }
+        abs_error += (eval.clamp(-2000.0, 2000.0) - score.clamp(-2000.0, 2000.0)).abs();
+        count += 1;
     });
     assert!(count > 0, "no positions passed the filter");
 
@@ -429,20 +398,8 @@ fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
 /// loads, from an exported network: labelled float arrays in bullet's format
 /// (name, newline, count as a little-endian u64, the floats).
 fn unquantise(net_path: &str, dir: &str) {
-    let net = QuantNet::from_bytes(&std::fs::read(net_path).expect("network file")).expect("network");
     let mut bytes = Vec::new();
-    let weights = net.to_float_weights();
-    // raw.bin as the trainer writes it (the factoriser last), which `compare`
-    // and `eval-raw` read: a check of the conversion that needs no GPU.
-    let raw: Vec<u8> = weights
-        .iter()
-        .filter(|(name, _)| *name != "l0f")
-        .chain(weights.iter().filter(|(name, _)| *name == "l0f"))
-        .flat_map(|(_, values)| values.iter().flat_map(|v| v.to_le_bytes()))
-        .collect();
-    std::fs::create_dir_all(dir).expect("output directory");
-    std::fs::write(std::path::Path::new(dir).join("raw.bin"), raw).expect("raw file");
-    for (name, values) in weights {
+    for (name, values) in load_quant(net_path).to_float_weights() {
         let largest = values.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         println!("{name:5} {:9} values, largest magnitude {largest:.4}", values.len());
         bytes.extend_from_slice(name.as_bytes());
@@ -465,7 +422,6 @@ fn main() {
         Some("count") if args.len() > 1 => count(&args[1..]),
         Some("dedup") if args.len() > 2 => dedup(&args[1], &args[2..]),
         Some("fit-scale") if args.len() > 1 => fit_scale(&args[1..]),
-        Some("dump") if args.len() == 3 => dump(&args[1], args[2].parse().expect("count")),
         Some("features") => features(),
         Some("eval") if args.len() == 2 => eval(&args[1]),
         Some("eval-raw") if args.len() == 3 => eval_raw(&args[1], args[2].parse().expect("scale")),
@@ -476,7 +432,7 @@ fn main() {
             eprintln!(
                 "usage: inspect stats <file.vf>... | count <file.vf>... | dedup <out.vf> <file.vf>... \
                  | fit-scale <file.vf>... \
-                 | dump <file.vf> <n> | features < fens \
+                 | features < fens \
                  | eval <net.nnue> [< fens] | eval-raw <raw.bin> <scale> [< fens] \
                  | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>... \
                  | unquantise <net.nnue> <dir>"

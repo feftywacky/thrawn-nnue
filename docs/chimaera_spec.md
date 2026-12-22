@@ -1,12 +1,12 @@
 # Chimaera: Thrawn's NNUE
 
-This is the contract between the trainer (`chimaera/`, built on
+This is the contract between the trainer (this repository, built on
 [bullet](https://github.com/jw1912/bullet)) and the engine
-(`Thrawn/src/nnue.cpp`). It covers the architecture, the input features, the
+(`thrawn/src/nnue.cpp`). It covers the architecture, the input features, the
 integer arithmetic, the `.nnue` file layout, and how the engine keeps the
 network up to date during search.
 
-The trainer's `QuantNet` (`chimaera/src/net.rs`) is the executable form of this
+The trainer's `QuantNet` (`src/net.rs`) is the executable form of this
 document: a plain integer forward pass with no vector code and nothing
 incremental. The engine must match it bit for bit on every position, and
 [Verification](#verification) describes how that is checked.
@@ -59,7 +59,7 @@ vector add.
   That makes it affordable to run a real two-layer network over the pawns rather
   than one more table lookup. Kings enter the encoder only as coarse zones (which
   wing), because a cache keyed on exact king squares misses far too often in a
-  real search tree (measured: 17–24 % of probes, against 10–15 % with zones).
+  real search tree.
 - **Gating rather than concatenating.** The encoder's output is added to the
   second factor before its clip, so pawn structure modulates every pairwise
   product instead of arriving at L1 as 384 more inputs. L1 stays 768 wide.
@@ -94,7 +94,6 @@ KING_BUCKET (rank 1 first, files e f g h):
     6 6 6 6
     6 6 6 6
     7 7 7 7   (ranks 5-8)
-    ...
 
 index = bucket * 768 + (rel * 6 + type) * 64 + orient(square)
 ```
@@ -199,13 +198,13 @@ range.
 | `pk2b` | i32 | 255 · 32 | |
 | `l1w` | i8 | 64 | input "one" is 65025/512 = 127.002 |
 | `l1b` | i32 | 8128.125 | |
-| `l2w` | i16 | 4096; columns 16–31 × 1016.016 / 1008.08 | the squared inputs have a different "one" |
+| `l2w` | i16 | 4096; columns 16–31 × 1016.016 / 1008.09 | the squared inputs have a different "one" |
 | `l2b` | i32 | 1016.016 · 4096 | |
 | `l3w` | i16 | 4096 | |
 | `l3b` | i32 | 1016.016 · 4096 | `out` "one" is 4161600 |
 
 Factors that are not powers of two are folded into the weights when the
-trainer exports (`saved_format` in `chimaera/src/bin/train.rs`), so the engine
+trainer exports (`saved_format` in `src/bin/train.rs`), so the engine
 only ever shifts. The trainer clips `l0w` and `l0f` to ±0.99 each (their sum is
 what is exported), `pk2w` to ±1.97 and everything else to bullet's default
 ±1.98.
@@ -213,8 +212,9 @@ what is exported), `pk2w` to ±1.97 and everything else to bullet's default
 ## File format
 
 Little-endian. A 64-byte header, then the tensors in this order, then padding
-to a multiple of 64 bytes (bullet fills it with its own name; readers ignore it). Every tensor starts on a 64-byte boundary,
-so a 64-byte-aligned copy of the file can be used in place.
+to a multiple of 64 bytes (bullet fills it with its own name; readers ignore
+it). Every tensor starts on a 64-byte boundary, so a 64-byte-aligned copy of the
+file can be used in place.
 
 ```
 offset  size  field
@@ -250,22 +250,29 @@ The file is 11,069,312 bytes. A build that sees any other header value refuses
 the file; the header carries the dimensions so that a mismatched engine fails
 loudly instead of evaluating garbage.
 
-`eval_scale` is the `--scale` the network was trained with: the sigmoid scale
-that maps engine centipawns to win probability. Keeping it in the file means a
-new network keeps the engine's centipawn scale, and every search margin tuned
-in centipawns stays valid.
+### Output scale
+
+`eval_scale` is written from the trainer's `--scale`, the sigmoid scale that maps
+centipawns to win probability. In the file it only sets the unit of the output
+and can be changed afterwards. The engine's search margins are in centipawns, so
+lower it until the network's centipawns fit them (from 400 to 214 for the
+networks in `nets/`), and embed the result:
+
+```bash
+python3 -c "import struct, sys; f = open(sys.argv[1], 'r+b'); f.seek(36); f.write(struct.pack('<i', int(sys.argv[2])))" net.nnue 214
+```
 
 ## Engine implementation
 
 ### Accumulators are diffed, not replayed
 
-`make_move` does no network work. It marks the child ply "not computed" (two
+`make_move` does no network work. It marks the child ply "not computed" (a few
 byte stores) and nothing else. When a node is evaluated the engine:
 
 1. computes the position's **features** once: the twelve piece bitboards, the
    three tension bitboards and the mailbox (184 bytes);
 2. walks back to the nearest ancestor whose accumulator for this perspective is
-   computed and has the same king bucket and mirror;
+   computed, and uses it if it has the same king bucket and mirror;
 3. diffs the two feature sets: `moved = OR(pieces_before ^ pieces_after)` gives
    the squares whose occupant changed, and for each tension flag
    `(before ^ after) | ((before | after) & moved)` gives the squares whose
@@ -279,12 +286,13 @@ any number of plies at once, pieces that moved and moved back cancel for free,
 and nodes that are never evaluated cost nothing. Tension features, which have
 no simple per-move update rule, need no special handling.
 
-When no ancestor qualifies (the king crossed a bucket or the mirror line, or
-this is the root), the source is a **refresh cache** entry instead: one
-accumulator plus the features it was built from, per perspective and per
-(bucket, mirror). The same diff applies. An unused entry is the accumulator of
-the empty board, which is just the bias. If the diff would touch more rows than
-building from the bias, the accumulator is built from the bias.
+When that ancestor does not qualify (the king crossed a bucket or the mirror
+line), or there is none (this is the root), the source is a **refresh cache**
+entry instead: one accumulator plus the features it was built from, per
+perspective and per (bucket, mirror). The same diff applies. An unused entry is
+the accumulator of the empty board, which is just the bias. If the diff would
+touch more rows than building from the bias, the accumulator is built from the
+bias.
 
 A null move changes neither the pieces nor the tension flags, so the child
 shares the parent's accumulator buffers outright.
@@ -296,37 +304,10 @@ perspective, the mirror flag and the two king zones. A hit costs a hash and a
 compare. A miss runs the encoder: 18 row adds of 64, then a 64 × 384 int8
 layer. Entries are never matched on a hash alone.
 
-The slot comes from a full-avalanche mix of both pawn bitboards and the
-context. (A plain multiplicative hash indexed by its low bits ignores half the
-board, and missed twice as often.) Both perspectives' entries are prefetched
-before the accumulators are updated. Measured in real searches on AVX2, when
-every search still began with an empty cache, about 20% of lookups missed, at
-roughly 0.7 µs each on a shared 2.25 GHz core: a search visits far more pawn
-structures than a tree walk around one position does (2% misses there).
-
-Both caches outlive the search. The search threads' positions are kept in a
-pool and assigned to, and assigning to a position keeps its caches. (Each `go`
-used to copy the root position once per thread, which began every search with
-empty caches and 3.4 MB per thread to allocate and clear.) Replaying self-play
-games one search after another on an M3, misses fall from 15.7% to 8.5% of
-lookups at depth 6 and from 8.9% to 7.8% at depth 12, and a search takes 8%
-less time at depth 6 (0.7 ms each), 2 to 3% less at depth 8 and about 1% less
-at depth 12, with the same moves and node counts. What still misses is mostly
-structures the search has not met before: a cache four times the size misses
-5.3% at depth 12 and one sixteen times the size 4.1%, and neither was
-measurably faster.
-
-### Optional blocks, selectable width
-
-The loader notes whether the tension rows and the encoder's output layer are
-all zero. A network without a tension block gets no tension computed for it,
-and one without an encoder never touches the encoder cache. The trainer
-produces such networks with `--ablate tension`, `--ablate gate` or both; the
-file layout does not change.
-
-The accumulator width is fixed when the engine is built
-(`make NNUE_WIDTH=512`, default 768; the trainer has `--features w512` and
-`w1024`). The header carries the width and a mismatched file is refused.
+The slot is a full-avalanche hash of both pawn bitboards and the context, and
+both perspectives' entries are prefetched before the accumulators are updated.
+This cache and the refresh cache outlive a search; about 8% of lookups miss at
+depth 12.
 
 ### Vector code
 
@@ -352,9 +333,9 @@ Four forward passes exist and are compared in a chain:
 | | where | arithmetic |
 |---|---|---|
 | bullet's model | `train` (GPU) | float |
-| `FloatNet` | `chimaera/src/net.rs`, reads `raw.bin` | float |
-| `QuantNet` | `chimaera/src/net.rs`, reads `.nnue` | integer, this document |
-| engine | `Thrawn/src/nnue.cpp` | integer, incremental, SIMD |
+| `FloatNet` | `src/net.rs`, reads `raw.bin` | float |
+| `QuantNet` | `src/net.rs`, reads `.nnue` | integer, this document |
+| engine | `thrawn/src/nnue.cpp` | integer, incremental, SIMD |
 
 ```bash
 # 1. The crate's reading of bullet's model: train prints probe evals; these must match.
@@ -383,215 +364,27 @@ thrawn nnue speed 3 < fens.txt
 through the same incremental SIMD path the search uses. `nnue verify` walks the
 tree below each position with the search's own make/unmake (null moves
 included) and requires, at every node, identical accumulators and identical
-values at every layer against a from-scratch scalar evaluation. `nnuefen <fen>`
-and `nnueverify [depth]` do the same from the UCI prompt.
+values at every layer against a from-scratch scalar evaluation.
 
-Results so far:
-
-- Step 3 is byte-identical on 110,198 positions (3 to 32 men, sampled from
-  4,962 Thrawn games) for NEON with an untrained network, and on a
-  22,039-position subset with trained networks for NEON (Clang, Apple M3) and
-  natively for AVX2 (GCC 13, AMD EPYC), for full and ablated networks at 768
-  and for a 512-wide network. NEON without the dot-product extension and the
-  scalar build were checked on the subset with the untrained network.
-- AVX-512 without VNNI is byte-identical on the same subset, natively on an
-  Intel Xeon (Skylake, GCC 13; `make ARCH=x86-64-avx512` with `-mavx512vnni`
-  taken out of `ARCH_FLAGS`). The VNNI variant, which is what the Makefile
-  builds, compiles but has not been executed: run steps 3 and 4 on a CPU with
-  AVX-512 VNNI before shipping that binary.
-- Step 4 reports 0 failures over 275 root positions in every one of those
-  configurations.
-- Steps 3 and 4 were repeated for AVX2 and AVX-512 without VNNI on the same
-  kind of Xeon with a network trained on 4.9 million positions, after the
-  build change that assembles the embedded network on every build: identical
-  on all 22,039 positions, 0 failures, and the same node count in `bench`.
-- On that Xeon, idle, AVX-512 without VNNI is no faster than AVX2: the same
-  evaluations per second within the noise, and 4% fewer nodes per second in
-  `bench` over three alternating rounds (473 to 496 thousand against 497 to
-  520). Skylake-generation CPUs lower their clock for 512-bit code, and the
-  accumulator updates are bound by memory, not by register width. Ship the
-  AVX2 binary for such CPUs; whether VNNI or a newer core changes the picture
-  is not measured.
-
-## Measured cost and value
-
-December 2026, on generation-0 data: Thrawn self-play at 2000 and then 400
-nodes, rescored CCRL games, and positions off the games, all labelled by the
-previous network.
-
-A warning about the losses. The first self-play run repeated its games (a
-seeding bug, since fixed) and its hold-out files were copies of training
-games, so everything measured on that hold-out has been thrown away. The
-numbers below are from files that share no game with the training data, at
-one sigmoid scale (K = 268) for every network: a loss at each network's own
-scale cannot be compared across networks.
-
-**Speed in a real search.** `bench`, one thread, AMD EPYC 7B12 (AVX2), every
-engine on the same machine; evaluation time measured with one timer around
-`nnue_evaluate`. Networks trained on 1.09 million positions.
-
-| engine and network | nodes per second | relative evaluation cost |
-|---|---|---|
-| previous engine, 1024-wide HalfKAv2_hm | 497k | 1.00 |
-| Chimaera 768, piece-square block only | 593k | 0.71 |
-| Chimaera 768, no encoder | 512k | 0.91 |
-| Chimaera 768, no tension | 487k | 1.00 |
-| Chimaera 768, complete | 445k | 1.16 |
-| Chimaera 512, complete | 490k | 1.00 |
-
-The tree walk of step 5 flatters the complete network: every node is
-evaluated one move after its parent and the encoder cache stays warm. A search
-skips nodes, starts each iteration cold, and wanders across pawn structures.
-
-**How good the networks are.** Squared error of `sigmoid(eval / K)` against
-the label:
-
-| evaluation | trained on | self-play, 2000 nodes | self-play, 400 nodes | rescored CCRL | tree samples | wrong sign |
-|---|---|---|---|---|---|---|
-| previous network, static | far more | 0.0042 | 0.0046 | 0.0044 | (its own label) | 4.1% |
-| c1 | 0.57 M game positions | 0.0255 | 0.0347 | 0.0135 | 0.0384 | 26.7% |
-| c2 | 4.9 M game positions | 0.0112 | 0.0109 | 0.0126 | 0.0102 | 14.4% |
-| c3, games only | 11.4 M game positions | 0.0090 | 0.0088 | 0.0113 | 0.0075 | 11.5% |
-| c3 | the same and 14.0 M positions off the games | 0.0064 | 0.0064 | 0.0077 | 0.0037 | 8.0% |
-| c3, piece-square block only | the same | 0.0067 | 0.0069 | 0.0081 | 0.0040 | 8.7% |
-
-The first three columns are game positions against their search score
-(95,648, 318,179 and 37,564 positions). "Tree samples" are 200,000 positions
-the previous network's searches evaluated, against its static evaluation.
-"Wrong sign" is the share of the 2000-node positions scored between 50 and
-400 cp to which the network gives the other sign. "c3" and "c3, games only"
-had about the same number of position visits (203 and 227 million).
-
-Positions off the games are what `chimaera/colab/README.md` calls positions
-that cost no search: random walks, tree samples and principal variations,
-labelled with the previous network's static evaluation. They cost about 4% of
-the self-play speed, and with them the error on *game* positions falls by 27
-to 32%: more than the step from 4.9 to 11.4 million game positions bought.
-
-**In play.** fastchess, 2+0.02 s, one thread, 32 MB hash, Apple M3, openings
-from the book; every binary checked to evaluate like its network first.
-
-| match | games | score | Elo |
-|---|---|---|---|
-| c2 against the previous engine and network | 40 | +0 =0 -40 | |
-| c3 against the previous engine and network | 40 | +0 =9 -31 | -359 +/- 150 |
-| c3 against c3, games only | 60 | +33 =25 -2 | +199 +/- 57 |
-| c3 against c3, piece-square block only | 60 | +16 =30 -14 | +12 +/- 67 |
-| c2 against the previous engine at a tenth of the time | 20 | +3 =6 -11 | |
-| c3 against the previous engine at a tenth of the time | 40 | +24 =12 -4 | |
-
-From c2 to c3 the data grew fivefold and the score against the previous
-engine went from nothing in 40 games to 4.5 points; the error is still falling
-steeply with data. Most of that data carries the previous network's static
-evaluation, so the most such a network can do is approach that evaluation.
-Passing it is for the generations after, which train on searches of their own.
-
-**What each block buys.** Tension and the pawn gate together lower the error
-by 5 to 7% on every hold-out and cost a fifth of the speed (`bench` on the M3:
-1.49 million nodes per second with them, 1.93 without, 1.71 for the previous
-engine; the AVX2 table above says the same). At 25 million positions the two
-cancel: 16 wins to 14 in 60 games. The loss is measured on quiet positions
-only (the training filter drops positions whose best move is a capture), which
-is where tension has least to say, so games are the measure, and 60 of them
-cannot see a difference under about 60 Elo.
-
-**What did not help.** Three more passes over the game positions alone, at a
-fifth of the learning rate, after training on everything (worse on every
-hold-out). Leaving the game result out of the target (`--wdl 0`): lower error
-against scores, higher against results, 17 wins to 12 in 60 games, which is
-nothing. A result weight of 0.3 instead of 0.1, and a batch of 16384 instead
-of 2048, were both worse at 4.9 million positions.
-
-## Trained on public data
-
-The networks above were small experiments on the engine's own positions.
-These were trained from scratch on `nodes5000pv2_UHO.binpack`, the public set
-thrawn-nn-2 was trained on, with `chimaera/runpod/train_binpack.sh`:
-`--scale 400 --wdl 0`, batch 16384, cosine decay from 1e-3 to 1e-5 over the
-whole run.
-
-| network | position visits | training time | final running loss |
-|---|---|---|---|
-| 10b | 10.1 billion | 32 min | 0.00579 |
-| 50b | 50.3 billion | 161 min | 0.00554 |
-
-Times are for one RTX PRO 4500 (5.2 million positions a second). Matches at
-8+0.08 s, one thread, 32 MB hash, no time losses; `chimaera/results/` has the
-summaries:
-
-| match | games | Elo |
-|---|---|---|
-| **50b (scale 214) against v3.3 with thrawn-nn-2** | 1000 | **+34.9 +/- 10.4** |
-| 50b (214) against 10b (214) | 2000 | +15.5 +/- 7.7 |
-| 10b (214) against v3.3 with thrawn-nn-2 | 200 | +10 +/- 27 |
-| 10b (175) against v3.3 with thrawn-nn-2 | 200 | +10 +/- 25 |
-| 10b (400) against v3.3 with thrawn-nn-2 | 200 | -139 +/- 35 |
-| 10b fine-tuned on a second public set (240) against 10b (214) | 200 | -35 +/- 28 |
-| 10b with tuned search constants against the defaults | 2000 | +0.7 +/- 6.6 |
-
-- **Output scale.** Trained at 400 the network scores about 1.85 times what
-  thrawn-nn-2 does on quiet positions, and the search's margins are in
-  centipawns. The header's scale has to come down to match. Strength is flat
-  between 175 and 214.
-- **A second public set did not help.** 5 billion position visits at a quarter of the learning
-  rate, same target. It was matched at scale 240 only.
-- **Tuning the search constants did not help.** 20,000 SPSA games at 5+0.05
-  over 32 constants and the output scale (`tools/spsa.py` in the engine) moved
-  none of them by one final step (`chimaera/results/spsa-10b-s214.json`).
-  The constants were left alone.
-- **Not measured**: longer time controls, more than one thread, and 50b at
-  any other scale.
+Steps 3 and 4 pass on NEON, AVX2, AVX-512 with and without VNNI, and the scalar
+build. Repeat them after any change to `nnue.cpp`, `features.rs` or `net.rs`.
+AVX-512 without VNNI was no faster than AVX2 on Skylake.
 
 ## Training
 
-```bash
-cd chimaera
-cargo build --release --features cuda        # or metal
+What defines the model on the trainer's side (`src/bin/train.rs`):
 
-# K: the sigmoid scale that best maps the data's scores to its game results.
-./target/release/inspect fit-scale data/*.vf
-
-# N: positions the filter keeps, from `inspect stats`.
-./target/release/train --data a.vf,b.vf --name thrawn-nn-3 --scale <K> \
-    --epochs 30 --positions <N>
-```
-
-`chimaera/colab/train.sh` does all of this on a Colab GPU, holds some files
-out, and reports each network's loss on them.
-
-- **Data** is viriformat, written by `thrawn datagen` (self-play and rescoring
-  of existing games). The loader keeps positions from ply 16 on that are not in
-  check, whose recorded best move is quiet, and whose score is below 8000
-  (`chimaera/src/data.rs`).
-- **Two kinds of label.** Game positions carry a search score. Self-play can
-  also write positions off the games (random walks, positions the searches
-  evaluated, principal variations) with the labelling network's *static*
-  evaluation, which costs no search, and can have a student network play some
-  chunks so that the positions its own searches reach come back with the
-  labelling network's evaluation. They are ordinary viriformat files next to
-  each chunk; `chimaera/colab/README.md` describes them and what they are
-  worth.
-- **Order.** bullet's loader reads the files in the order given, over and
-  over, and shuffles within a window of `--buffer-mb` (1024 MB is 16.8 million
-  positions). A dataset larger than the window should be given in mixed order
-  (`train_job.py` shuffles the file list) and a wider window: 4096 MB fits a
-  Colab VM.
+- **Data** is viriformat from `thrawn datagen`, or files ending in `.binpack`
+  (all of them, not a mixture). Both filters keep positions from ply 16 on that
+  are not in check and whose recorded move is quiet: with |score| < 8000 and at
+  least three men for viriformat (`src/data.rs`), with |score| <= 10000 for
+  binpack.
 - **Target**: `wdl * result + (1 - wdl) * sigmoid(score / scale)`.
 - **Loss**: squared error on `sigmoid(output)`, plus `l1_reg * mean(x)`.
-- **Optimiser**: AdamW, linear warmup then cosine decay.
-- The tension block starts at zero, so training begins as a plain piece-square
+- **Optimiser**: AdamW, linear warmup then cosine decay, with the weight
+  clipping given under [Scales](#scales).
+- **Tension block**: starts at zero, so training begins as a plain piece-square
   network and learns tension as a correction.
-- **Schedule.** `--batch-size 2048 --wdl 0.1`, eight passes at 25 million
-  positions, fewer as the data grows. The trainer's default batch of 16384 is
-  for datasets where steps are plentiful: at 4.9 million positions it left the
-  network 13% worse than 2048 for the same number of position visits. A T4
-  trains 0.56 million positions per second at 2048 and 0.85 at 16384.
-- **Repeated games.** Look at the `repeated` lines of `inspect stats` before
-  training, and keep whole games, not positions, out of the hold-out. See
-  `chimaera/colab/README.md`.
 
-`train` writes `<out>/<name>.nnue`, ready to embed:
-
-```bash
-make NNUE_FILE=/path/to/thrawn-nn-3.nnue
-```
+The [README](../README.md) has the commands, and
+[`nets/README.md`](../nets/README.md) the settings of the trained networks.

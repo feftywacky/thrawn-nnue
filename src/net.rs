@@ -26,7 +26,7 @@ pub const PK_SQR_ONE: f64 = 65025.0 / 512.0; // encoder screlu: h^2 >> 9, at mos
 pub const PK2_SCALE: f64 = (1u32 << PK_OUT_SHIFT) as f64 * QA as f64 / PK_SQR_ONE; // 64.251
 pub const L2_CLAMP: i32 = 1016 * Q2;
 /// Scale of the final integer output: `cp = out * eval_scale / OUT_ONE`.
-pub const OUT_ONE: i64 = 4_161_600; // L1_CRELU_ONE * Q3, rounded
+pub const OUT_ONE: i64 = 4_161_600; // L1_CRELU_ONE * Q3
 
 /// Sizes, in elements, of each tensor in file order.
 pub const N_L0W: usize = KPS_INPUTS * ACC;
@@ -225,14 +225,12 @@ pub struct QuantNet {
     l3b: Vec<i32>,
 }
 
-/// Every intermediate of one evaluation, for diffing against the engine.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// What `inspect eval` prints of one evaluation, for diffing against the engine.
 pub struct Trace {
     pub bucket: usize,
     /// Pairwise outputs, side to move first.
     pub x: Vec<u8>,
     pub l1: Vec<i32>,
-    pub l2: Vec<i32>,
     pub out: i32,
     pub cp: i32,
 }
@@ -390,18 +388,16 @@ impl QuantNet {
             y[L1 + j] = (m * m) >> 16;
         }
 
-        let mut l2 = vec![0i32; L2];
         let mut out = self.l3b[b];
         for j in 0..L2 {
             let mut sum = self.l2b[b * L2 + j];
             for (i, &yi) in y.iter().enumerate() {
                 sum += yi * i32::from(self.l2w[i * OUTPUT_BUCKETS * L2 + b * L2 + j]);
             }
-            l2[j] = sum;
             out += (sum.clamp(0, L2_CLAMP) >> 12) * i32::from(self.l3w[j * OUTPUT_BUCKETS + b]);
         }
 
         let cp = (i64::from(out) * i64::from(self.eval_scale) / OUT_ONE) as i32;
-        Trace { bucket: b, x, l1, l2, out, cp }
+        Trace { bucket: b, x, l1, out, cp }
     }
 }

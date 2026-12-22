@@ -8,7 +8,7 @@
 # A shallow search and a static evaluation err in different ways, and their
 # mean is closer to a deep search than either: at 400 nodes an even mix has a
 # fifth less squared error against a 5000-node score than the search score
-# alone (colab/README.md has the table). At 2000 nodes mixing only hurts, so
+# alone (see colab/README.md). At 2000 nodes mixing only hurts, so
 # --only has no default: name the files it is for.
 #
 # Game files whose names match --only are rewritten by
@@ -25,7 +25,7 @@ set -euo pipefail
 
 ENGINE="" SRC="" DEST="" ONLY="" BLEND=50 KEEP=""
 usage() {
-    sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
     exit 2
 }
 while [ $# -gt 0 ]; do

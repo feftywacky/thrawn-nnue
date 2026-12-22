@@ -46,6 +46,9 @@ KEPT_PER_FILE = ROOT / "kept.json"
 UPLOADED_COUNTS = ROOT / "kept-upload.json"
 # Files of positions off the games, written next to a chunk by datagen.
 EXTRA_FILES = r"[.](walk|tree|pv|dagger)[.]vf$"
+# Result weight of the held-out loss: fixed, whatever --wdl a network was
+# trained with, so that the losses of different networks compare.
+HOLDOUT_WDL = "0.3"
 CARGO_BIN = pathlib.Path.home() / ".cargo" / "bin"
 CUDA = pathlib.Path("/usr/local/cuda")
 
@@ -114,7 +117,7 @@ def setup():
             archive.unlink()
     # Cargo reports each crate as it compiles, which keeps this call from
     # looking stalled.
-    build = run(["cargo", "build", "--release", "--features", setting("THRAWN_FEATURES", "cuda")], cwd=CRATE)
+    build = run(["cargo", "build", "--release", "--features", "cuda"], cwd=CRATE)
     if build.returncode != 0:
         sys.exit("trainer build failed")
     print("trainer built")
@@ -184,7 +187,6 @@ def fit():
 def train():
     if LOG.exists() and not EXIT_CODE.exists():
         sys.exit("a training run is already in progress in this session")
-    EXIT_CODE.unlink(missing_ok=True)
 
     trainer = CRATE / "target" / "release" / "train"
     files = data_files(setting("THRAWN_DATA_ONLY", ""), setting("THRAWN_DATA_SKIP", ""))
@@ -207,6 +209,7 @@ def train():
     # The shell wrapper records the exit code, which is how `status` knows the
     # run is over and whether it worked.
     command = " ".join(f"'{argument}'" for argument in arguments)
+    EXIT_CODE.unlink(missing_ok=True)
     subprocess.Popen(
         ["bash", "-c", f"{command} > '{LOG}' 2>&1; echo $? > '{EXIT_CODE}'"],
         env=tool_environment(), start_new_session=True, stdin=subprocess.DEVNULL,
@@ -220,7 +223,7 @@ def status():
         # bullet redraws its progress line with carriage returns.
         lines = LOG.read_text(errors="replace").replace("\r", "\n").splitlines()
         plain = [re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line) for line in lines if line.strip()]
-        print("\n".join(plain[-int(setting("THRAWN_LOG_LINES", "6")):]))
+        print("\n".join(plain[-6:]))
     name = setting("THRAWN_NAME", "net")
     saved = [path for path in CHECKPOINTS.glob(f"{name}-*/raw.bin") if path.parent.name[len(name) + 1:].isdigit()]
     last = max(saved, key=lambda path: int(path.parent.name[len(name) + 1:])) if saved else None
@@ -242,7 +245,7 @@ def loss():
     if not files:
         sys.exit(f"no .vf files in {HOLDOUT}")
     network = CHECKPOINTS / f"{setting('THRAWN_NAME', 'net')}.nnue"
-    result = run([str(CRATE / "target" / "release" / "inspect"), "loss", str(network), setting("THRAWN_WDL", "0.3"), *files],
+    result = run([str(CRATE / "target" / "release" / "inspect"), "loss", str(network), HOLDOUT_WDL, *files],
                  capture_output=True, text=True, check=True)
     print(result.stdout)
 

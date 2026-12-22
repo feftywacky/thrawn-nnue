@@ -1,7 +1,7 @@
 //! Trains a Chimaera network with bullet.
 //!
 //!   cargo run --release --features cuda --bin train -- \
-//!       --data selfplay.vf,ccrl.vf --name thrawn-nn-3 --scale 400 --superbatches 40
+//!       --data selfplay.vf,ccrl.vf --name chimaera-new --scale 400 --superbatches 40
 //!
 //! Writes checkpoints under `--out` and, at the end, `<out>/<name>.nnue`.
 //!
@@ -60,8 +60,6 @@ struct Config {
     buffer_mb: usize,
     save_rate: usize,
     seed: u64,
-    /// Blocks to train without, comma separated: "tension", "gate".
-    ablate: String,
 }
 
 impl Config {
@@ -85,10 +83,10 @@ impl Config {
 
         let data: Vec<String> =
             map.remove("data").unwrap_or_else(|| usage("--data is required")).split(',').map(str::to_string).collect();
-        let config = Self {
+        let mut config = Self {
             data,
             out: take(&mut map, "out", "checkpoints".to_string()),
-            name: take(&mut map, "name", "thrawn-nn-3".to_string()),
+            name: take(&mut map, "name", "chimaera-new".to_string()),
             resume: map.remove("resume"),
             scale: take(&mut map, "scale", 400.0),
             wdl: take(&mut map, "wdl", 0.3),
@@ -103,7 +101,6 @@ impl Config {
             buffer_mb: take(&mut map, "buffer-mb", 1024),
             save_rate: take(&mut map, "save-rate", 10),
             seed: take(&mut map, "seed", 20261208),
-            ablate: take(&mut map, "ablate", String::new()),
         };
         let epochs: Option<f64> = map.remove("epochs").map(|v| v.parse().unwrap_or_else(|_| usage("bad --epochs")));
         let positions: Option<f64> =
@@ -111,7 +108,6 @@ impl Config {
         if let Some(key) = map.keys().next() {
             usage(&format!("unknown option --{key}"));
         }
-        let mut config = config;
         match (epochs, positions) {
             (Some(epochs), Some(positions)) => {
                 let total = (epochs * positions / config.batch_size as f64).ceil().max(1.0) as usize;
@@ -125,9 +121,6 @@ impl Config {
         if !(0.0..=1.0).contains(&config.wdl) {
             usage("--wdl must be in [0, 1]");
         }
-        if config.ablate.split(',').any(|block| !["", "tension", "gate"].contains(&block)) {
-            usage("--ablate takes 'tension', 'gate' or both, comma separated");
-        }
         config
     }
 }
@@ -138,7 +131,7 @@ fn usage(error: &str) -> ! {
         "usage: train --data a.vf[,b.vf...] [--out DIR] [--name NAME] [--resume CHECKPOINT] [--scale CP] [--wdl L] \
          [--superbatches N] [--batches N | --epochs E --positions N] [--batch-size N] [--lr X] [--final-lr X] \
          [--warmup-batches N] \
-         [--l1-reg X] [--threads N] [--buffer-mb N] [--save-rate N] [--seed N] [--ablate tension,gate]"
+         [--l1-reg X] [--threads N] [--buffer-mb N] [--save-rate N] [--seed N]"
     );
     exit(2)
 }
@@ -256,8 +249,8 @@ fn saved_format(config: &Config) -> Vec<SavedFormat> {
     ]
 }
 
-/// The filter bullet's own example applies to binpacks: past the
-/// opening, not in check, a sane score, and a quiet move played.
+/// The filter for *.binpack data: past the opening, not in check, a sane score,
+/// and a quiet move played.
 fn keep_binpack_entry(entry: &TrainingDataEntry) -> bool {
     entry.ply >= 16
         && !entry.pos.is_checked(entry.pos.side_to_move())
@@ -340,20 +333,6 @@ fn main() {
         AdamWParams { max_weight: pk2_range, min_weight: -pk2_range, ..Default::default() },
     );
 
-    // An ablated block has its output weights pinned at zero: it contributes
-    // nothing, and the saved network keeps the usual layout.
-    let pinned = AdamWParams { max_weight: 0.0, min_weight: 0.0, ..Default::default() };
-    for block in config.ablate.split(',') {
-        match block {
-            "tension" => optimiser.set_params_for_weight("tenw", pinned),
-            "gate" => {
-                optimiser.set_params_for_weight("pk2w", pinned);
-                optimiser.set_params_for_weight("pk2b", pinned);
-            }
-            _ => {}
-        }
-    }
-
     if let Some(path) = &config.resume {
         optimiser.load_weights_from_file(&format!("{path}/optimiser_state/weights.bin")).unwrap();
         println!("Loaded weights from {path}");
@@ -366,8 +345,6 @@ fn main() {
     fs::create_dir_all(&config.out).unwrap();
     let (lr, final_lr, warmup) = (config.lr, config.final_lr, config.warmup_batches);
     let total_batches = (config.superbatches * config.batches) as f32;
-    let (out, name, save_rate) = (config.out.clone(), config.name.clone(), config.save_rate);
-    let save_format = format.clone();
 
     println!(
         "Chimaera {ACC}x2 pairwise -> {L1} -> {L2} -> 1 x{OUTPUT_BUCKETS}; scale {} wdl {} l1-reg {} data {:?}",
@@ -380,41 +357,45 @@ fn main() {
 
     macro_rules! run {
         ($reader:expr) => {
-        train(
-            &mut optimiser,
-            TrainingSchedule {
-                steps: TrainingSteps {
-                    batch_size: config.batch_size,
-                    batches_per_superbatch: config.batches,
-                    start_superbatch: 1,
-                    end_superbatch: config.superbatches,
+            train(
+                &mut optimiser,
+                TrainingSchedule {
+                    steps: TrainingSteps {
+                        batch_size: config.batch_size,
+                        batches_per_superbatch: config.batches,
+                        start_superbatch: 1,
+                        end_superbatch: config.superbatches,
+                    },
+                    // Linear warmup, then cosine decay over the whole run.
+                    lr_schedule: Box::new(move |step: Step| {
+                        let batch = step.total_batches() as f32;
+                        let t = (batch / total_batches).clamp(0.0, 1.0);
+                        let cosine = final_lr + 0.5 * (lr - final_lr) * (1.0 + (std::f32::consts::PI * t).cos());
+                        if warmup > 0 && batch < warmup as f32 {
+                            cosine * (batch + 1.0) / warmup as f32
+                        } else {
+                            cosine
+                        }
+                    }),
+                    log_rate: 64,
+                    track_grad_norms: false,
                 },
-                // Linear warmup, then cosine decay over the whole run.
-                lr_schedule: Box::new(move |step: Step| {
-                    let batch = step.total_batches() as f32;
-                    let t = (batch / total_batches).clamp(0.0, 1.0);
-                    let cosine = final_lr + 0.5 * (lr - final_lr) * (1.0 + (std::f32::consts::PI * t).cos());
-                    if warmup > 0 && batch < warmup as f32 { cosine * (batch + 1.0) / warmup as f32 } else { cosine }
-                }),
-                log_rate: 64,
-                track_grad_norms: false,
-            },
-            ReadMapLoader::new($reader, mapper.clone(), config.threads as u8),
-            |_, _, _| {},
-            |optimiser, step| {
-                let superbatch = step.superbatch();
-                if superbatch.is_multiple_of(save_rate) || superbatch == step.final_superbatch() {
-                    let path = format!("{out}/{name}-{superbatch}");
-                    save_to_checkpoint(optimiser, &save_format, &path);
-                    println!("Saved [{path}]");
-                }
-            },
-        )
-        .unwrap();
+                ReadMapLoader::new($reader, mapper.clone(), config.threads as u8),
+                |_, _, _| {},
+                |optimiser, step| {
+                    let superbatch = step.superbatch();
+                    if superbatch.is_multiple_of(config.save_rate) || superbatch == step.final_superbatch() {
+                        let path = format!("{}/{}-{superbatch}", config.out, config.name);
+                        save_to_checkpoint(optimiser, &format, &path);
+                        println!("Saved [{path}]");
+                    }
+                },
+            )
+            .unwrap();
         };
     }
-    // Files named *.binpack are the public training sets
-    // (binpack format); everything else is viriformat from Thrawn's datagen.
+    // Public sets come as *.binpack; everything else is viriformat from
+    // Thrawn's datagen.
     if paths.iter().all(|path| path.ends_with(".binpack")) {
         run!(SfBinpackLoader::new_concat_multiple(&paths, config.buffer_mb, config.threads, keep_binpack_entry));
     } else {

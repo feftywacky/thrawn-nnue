@@ -1,5 +1,5 @@
 #!/bin/bash
-# Trains one Chimaera network on a Runpod GPU pod from binpacks
+# Trains one Chimaera network on a Runpod GPU pod from public binpacks
 # that the pod downloads itself, and brings the network back. The data never
 # touches this machine; this script only starts the run and polls it.
 #
@@ -24,7 +24,7 @@ source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 GPU="" URL="" NAME="" OUT="" SUPERBATCHES=600 HOURS=3 EXTRA="" GPU_WAIT=0 SESSION=thrawn-train POLL=${POLL:-300}
 RESUME_NET=""
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --gpu) GPU=$2 ;; --url) URL=$2 ;; --name) NAME=$2 ;; --out) OUT=$2 ;;
@@ -40,7 +40,7 @@ STAGE=$(mktemp -d)
 
 RESUME=""
 if [ -n "$RESUME_NET" ]; then
-    INSPECT="$REPO/chimaera/target/release/inspect"
+    INSPECT="$REPO/target/release/inspect"
     [ -x "$INSPECT" ] && [ -f "$RESUME_NET" ] || { echo "--resume-net needs the network and a built inspect" >&2; exit 2; }
     "$INSPECT" unquantise "$RESUME_NET" "$STAGE/resume" > /dev/null || exit 1
     RESUME="--resume resume"
@@ -50,8 +50,8 @@ fi
 FILES="" DATA=""
 IFS=',' read -r -a URLS <<< "$URL"
 for url in "${URLS[@]}"; do
-    FILES="$FILES 'data/$(basename "$url")|$url'"
-    DATA="${DATA:+$DATA,}data/$(basename "$url")"
+    FILES="$FILES 'binpacks/$(basename "$url")|$url'"
+    DATA="${DATA:+$DATA,}binpacks/$(basename "$url")"
 done
 
 export RUNPOD_DEADLINE_SECONDS=$(python3 -c "print(round($HOURS * 3600))")
@@ -59,7 +59,7 @@ source "$HERE/../runpod/backend.sh"
 trap 'vm_stop; rm -rf "$STAGE"' EXIT
 
 STARTED=$(date +%s)
-git -C "$REPO" archive --format=tar.gz --prefix=chimaera/ -o "$STAGE/chimaera-src.tar.gz" HEAD:chimaera
+git -C "$REPO" archive --format=tar.gz --prefix=chimaera/ -o "$STAGE/chimaera-src.tar.gz" HEAD
 vm_start || exit 75
 vm_upload 900 "$STAGE/chimaera-src.tar.gz" "$REMOTE/chimaera-src.tar.gz" || exit 1
 if [ -n "$RESUME" ]; then
@@ -77,13 +77,13 @@ pod_ssh 120 "cat > $REMOTE/run.sh; test -s $REMOTE/run.sh" <<REMOTE_SCRIPT || ex
 export PATH=\$HOME/.cargo/bin:\$PATH CUDA_PATH=/usr/local/cuda
 export LD_LIBRARY_PATH=/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-}
 cd $REMOTE
-rm -f EXIT; mkdir -p data checkpoints
+rm -f EXIT; mkdir -p binpacks checkpoints
 fail() { echo "\$1"; echo 1 > EXIT; exit 1; }
 begin=\$(date +%s)
 for entry in $FILES; do
     curl -sL --fail --retry 8 --retry-delay 10 -C - -o "\${entry%%|*}" "\${entry#*|}" || fail "download failed: \${entry#*|}"
 done
-echo "downloaded \$(du -sh data | cut -f1) in \$(( \$(date +%s) - begin )) s"
+echo "downloaded \$(du -sh binpacks | cut -f1) in \$(( \$(date +%s) - begin )) s"
 if [ -n "$RESUME" ]; then
     # The uploaded weights, exported untrained (learning rate 0), must be the
     # network they were rebuilt from.

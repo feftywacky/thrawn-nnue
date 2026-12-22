@@ -35,8 +35,8 @@ is NAME.dagger.vf: the student's games, the positions its searches evaluated
 with the first engine's static evaluation. That is where a new network is
 taught about the positions its own mistakes lead it into.
 
-For a dry run off Colab, THRAWN_ROOT replaces /content, THRAWN_ARCH the
-detected build target and THRAWN_WORKERS the worker count.
+For a dry run off Colab, THRAWN_ROOT replaces /content and THRAWN_WORKERS the
+worker count.
 """
 
 import os
@@ -133,25 +133,17 @@ def setting(name, default):
     return os.environ.get(name, default)
 
 
-def cpu_arch():
-    if "THRAWN_ARCH" in os.environ:
-        return os.environ["THRAWN_ARCH"]
-    flags = set()
-    with open("/proc/cpuinfo") as cpuinfo:
-        for line in cpuinfo:
-            if line.startswith("flags"):
-                flags = set(line.split(":", 1)[1].split())
-                break
-    if {"avx512f", "avx512bw", "avx512dq", "avx512_vnni"} <= flags:
-        return "x86-64-avx512"
-    if {"avx2", "bmi2"} <= flags:
-        return "x86-64-avx2"
-    sys.exit("this VM's CPU has neither AVX2 nor AVX-512 with VNNI")
-
-
 def workers_alive():
     result = subprocess.run(["pgrep", "-f", str(WORKER)], capture_output=True, text=True)
     return len(result.stdout.split())
+
+
+def cpu_arch():
+    """ARCH=native never selects the engine's AVX-512 kernels, so ask for them."""
+    with open("/proc/cpuinfo") as cpuinfo:
+        flags = next((set(line.split()) for line in cpuinfo if line.startswith("flags")), set())
+    wanted = {"avx512f", "avx512bw", "avx512dq", "avx512_vnni"}
+    return "x86-64-avx512" if wanted <= flags else "native"
 
 
 def setup():
@@ -166,12 +158,11 @@ def setup():
         shutil.rmtree(SOURCE)
     subprocess.run(["tar", "-xzf", str(ROOT / "thrawn-src.tar.gz"), "-C", str(ROOT)], check=True)
 
-    arch = cpu_arch()
     cpus = os.cpu_count() or 1
     workers = int(setting("THRAWN_WORKERS", str(cpus)))
-    print(f"building for {arch} on {cpus} CPUs", flush=True)
+    print(f"building on {cpus} CPUs", flush=True)
     build = subprocess.run(
-        ["make", f"-j{cpus}", f"ARCH={arch}", f"NNUE_FILE={ROOT / 'net.nnue'}",
+        ["make", f"-j{cpus}", f"ARCH={cpu_arch()}", f"NNUE_FILE={ROOT / 'net.nnue'}",
          "OUTPUT_NAME=thrawn", f"BUILD_DIR={ENGINE.parent}"],
         cwd=SOURCE, capture_output=True, text=True)
     if build.returncode != 0:
@@ -193,8 +184,8 @@ def setup():
             shutil.rmtree(student_source)
         subprocess.run(["tar", "-xzf", str(student), "-C", str(ROOT)], check=True)
         build = subprocess.run(
-            ["make", f"-j{cpus}", f"ARCH={arch}", f"NNUE_FILE={ROOT / 'student.nnue'}",
-             "OUTPUT_NAME=student", f"BUILD_DIR={ENGINE.parent}", *setting("THRAWN_STUDENT_MAKE", "").split()],
+            ["make", f"-j{cpus}", f"ARCH={cpu_arch()}", f"NNUE_FILE={ROOT / 'student.nnue'}",
+             "OUTPUT_NAME=student", f"BUILD_DIR={ENGINE.parent}"],
             cwd=student_source, capture_output=True, text=True)
         if build.returncode != 0:
             print(build.stdout[-3000:])

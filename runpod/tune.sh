@@ -26,8 +26,8 @@ HERE=$(cd "$(dirname "$0")/../colab" && pwd)
 source "$HERE/common.sh"
 POD_ID="" ENGINE="" REV="" NET="" NET_B="" BOOK="" OUT="" BASE="" BASE_NET=""
 PICK_GAMES=0 SPSA_GAMES=20000 CHECK_GAMES=1500 FINAL_GAMES=0 WORKERS="" TC_SPSA="5+0.05" TC_MATCH="8+0.08"
-LEARNING_RATE=0.002 ONLY="" HOURS=6 SESSION=thrawn-tune POLL=${POLL:-300} GPU="" GPU_WAIT=0
-usage() { sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+LEARNING_RATE=0.002 ONLY="" HOURS=6 SESSION=thrawn-tune POLL=${POLL:-300}
+usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --pod) POD_ID=$2 ;; --engine) ENGINE=$2 ;; --rev) REV=$2 ;; --net) NET=$2 ;; --net-b) NET_B=$2 ;;

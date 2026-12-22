@@ -10,14 +10,14 @@
 # up by this run's name when it has no id (a creation that failed halfway), and
 # the pod removes itself after RUNPOD_MAX_HOURS whatever happens to this
 # machine.
-REMOTE=${THRAWN_REMOTE_ROOT:-/content}
+REMOTE=/content
 DEFAULT_GPU=""
 RUNPOD_TEMPLATE=${RUNPOD_TEMPLATE:-runpod-torch-v280}
 RUNPOD_DISK_GB=${RUNPOD_DISK_GB:-60}
 RUNPOD_MAX_HOURS=${RUNPOD_MAX_HOURS:-6}
 RUNPOD_DEADLINE_SECONDS=${RUNPOD_DEADLINE_SECONDS:-$(( RUNPOD_MAX_HOURS * 3600 ))}
 POD_NAME="$SESSION-$(date +%m%d-%H%M%S)"
-POD="" POD_HOST="" POD_PORT="" POD_KEY=""
+POD="" POD_HOST="" POD_PORT=""
 
 # Pod addresses are recycled, so a host key says nothing from one pod to the
 # next; Runpod's own guidance for scripts is to skip the check.
@@ -39,19 +39,15 @@ except Exception:
 
 # pod_ssh <seconds> <command>: runs it on the pod; stdin goes to the command.
 pod_ssh() {
-    local deadline=$1 identity=()
+    local deadline=$1
     shift
-    [ -z "$POD_KEY" ] || identity=(-i "$POD_KEY")
-    perl -e 'alarm shift; exec @ARGV' "$deadline" ssh "${SSH_OPTIONS[@]}" ${identity[@]+"${identity[@]}"} \
-        -p "$POD_PORT" "root@$POD_HOST" "$@"
+    with_deadline "$deadline" ssh "${SSH_OPTIONS[@]}" -p "$POD_PORT" "root@$POD_HOST" "$@"
 }
 
 pod_scp() {  # pod_scp <seconds> <from> <to>
-    local deadline=$1 identity=()
+    local deadline=$1
     shift
-    [ -z "$POD_KEY" ] || identity=(-i "$POD_KEY")
-    perl -e 'alarm shift; exec @ARGV' "$deadline" scp -q "${SSH_OPTIONS[@]}" ${identity[@]+"${identity[@]}"} \
-        -P "$POD_PORT" "$@"
+    with_deadline "$deadline" scp -q "${SSH_OPTIONS[@]}" -P "$POD_PORT" "$@"
 }
 
 vm_start() {
@@ -60,7 +56,7 @@ vm_start() {
 
     # --gpu takes one GPU type or several, separated by commas and tried in
     # that order: stock of a type comes and goes within minutes.
-    local wait_until=$(( $(date +%s) + GPU_WAIT * 60 )) created info choices choice rate attempt root
+    local wait_until=$(( $(date +%s) + GPU_WAIT * 60 )) created choices choice rate
     IFS=',' read -r -a choices <<< "$GPU"
     while [ -z "$POD" ]; do
         for choice in "${choices[@]}"; do
@@ -105,7 +101,7 @@ vm_start() {
 # a CPU pod's type or size, so those are created elsewhere (the connector's
 # create-pod, or the console) and handed over by id (tune.sh --pod).
 pod_attach() {
-    local created=${1:-} info attempt root
+    local created=${1:-} info attempt key
     # The address is the "ssh" object of what `pod create --wait` prints, and
     # of `pod get` after that. (`ssh info` has kept answering "pod not ready:
     # no container reported yet" for half an hour about pods whose sshd was
@@ -123,7 +119,7 @@ except Exception: print("{}")'; }
     POD_PORT=$(printf '%s' "$info" | json_field port)
     # The private key the CLI would use: among the values of ssh_key, or after
     # -i in ssh_command, or where `runpodctl doctor` puts it.
-    POD_KEY=$(printf '%s' "$info" | python3 -c '
+    key=$(printf '%s' "$info" | python3 -c '
 import json, os, re, sys
 try:
     info = json.load(sys.stdin)
@@ -140,6 +136,7 @@ for path in candidates:
     if os.path.isfile(path) and not path.endswith(".pub"):
         print(path)
         break')
+    [ -z "$key" ] || SSH_OPTIONS+=(-i "$key")
     if [ -z "$POD_HOST" ] || [ -z "$POD_PORT" ]; then
         echo "no ssh address for pod $POD:" >&2
         printf '%s\n' "$info" >&2
@@ -149,9 +146,8 @@ for path in candidates:
     echo "pod $POD at $POD_HOST:$POD_PORT"
 
     # sshd can answer before the account's key is in place: allow it a minute.
-    root=$(printf '%q' "$REMOTE")
     for attempt in 1 2 3 4 5 6; do
-        if pod_ssh 60 "mkdir -p $root" < /dev/null; then break; fi
+        if pod_ssh 60 "mkdir -p $REMOTE" < /dev/null; then break; fi
         if [ "$attempt" -eq 6 ]; then
             echo "pod $POD does not accept the ssh key: is one registered (runpodctl ssh list-keys)?" >&2
             return 1
@@ -163,16 +159,16 @@ for path in candidates:
     # nobody else would remove the pod. The CLI and an API key scoped to the pod
     # are in the container; the key is in the main process's environment, not
     # in an ssh session's.
-    if pod_ssh 60 "cat > $root/deadline.sh; setsid bash $root/deadline.sh > /dev/null 2>&1 < /dev/null &" <<EOF
+    if pod_ssh 60 "cat > $REMOTE/deadline.sh; setsid bash $REMOTE/deadline.sh > /dev/null 2>&1 < /dev/null &" <<EOF
 source /etc/rp_environment 2> /dev/null
 [ -n "\${RUNPOD_API_KEY:-}" ] || export RUNPOD_API_KEY=\$(tr '\\0' '\\n' < /proc/1/environ | sed -n 's/^RUNPOD_API_KEY=//p')
-command -v runpodctl > /dev/null && [ -n "\${RUNPOD_API_KEY:-}" ] || echo "no runpodctl or no key in the pod" > $root/deadline.failed
+command -v runpodctl > /dev/null && [ -n "\${RUNPOD_API_KEY:-}" ] || echo "no runpodctl or no key in the pod" > $REMOTE/deadline.failed
 sleep $RUNPOD_DEADLINE_SECONDS
 runpodctl pod remove $POD || runpodctl remove pod $POD || runpodctl pod stop $POD || runpodctl stop pod $POD
 EOF
     then
         sleep 2
-        if pod_ssh 60 "test -e $root/deadline.failed" < /dev/null; then
+        if pod_ssh 60 "test -e $REMOTE/deadline.failed" < /dev/null; then
             echo "the pod cannot remove itself (no runpodctl or no key in it): it relies on this script" >&2
         else
             echo "the pod removes itself after $RUNPOD_DEADLINE_SECONDS seconds if this script has not"

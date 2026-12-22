@@ -3,9 +3,9 @@
 # downloads the games. Needs the `colab` CLI, signed in.
 #
 #   match.sh --engine ~/Code/Thrawn \
-#            --new selfplay-nnue --new-net nets/thrawn-nn-3.nnue \
-#            --base main --base-net ~/Code/Thrawn/nn/thrawn-nn-2.nnue \
-#            --book prep/book.epd --games 200 --out matches/nn3-vs-nn2
+#            --new selfplay-nnue --new-net nets/chimaera-new.nnue \
+#            --base selfplay-nnue --base-net nets/chimaera-50b-s214.nnue \
+#            --book book.epd --games 200 --out matches/new-vs-50b
 #
 # Each side is a revision of the engine repository plus the network to embed in
 # it. Scores are from the point of view of "new".
@@ -23,7 +23,7 @@ ENGINE="" NEW="" NEW_NET="" BASE="" BASE_NET="" BOOK="" OUT=""
 GAMES=200 TC="8+0.08" SESSION="thrawn-match" POLL=180
 
 usage() {
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"
     echo "options: --engine DIR --new REV --new-net FILE --base REV --base-net FILE --book FILE --out DIR"
     echo "         [--games N] [--tc BASE+INC] [--session NAME]"
     exit 2
