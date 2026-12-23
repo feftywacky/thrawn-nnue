@@ -17,6 +17,9 @@ Both were trained from scratch on public binpack data
 `--scale 400 --wdl 0`, batch 16384, cosine decay from 1e-3 to 1e-5 over the
 whole run.
 
+The file is 40,292,454,358 bytes, SHA-256
+`7a80e6d233d4df954e162e0d992b768bf1799154289f08299735ddd1ba2bdc34`.
+
 | network | position visits | time on an RTX PRO 4500 | final running loss |
 |---|---|---|---|
 | 10b | 10.1 billion | 32 min | 0.00579 |

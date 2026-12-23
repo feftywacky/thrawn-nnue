@@ -59,6 +59,31 @@ features or the arithmetic on either side, run the
 `inspect` and `train` without arguments print their options;
 `thrawn/src/datagen.h` lists those of `thrawn datagen`.
 
+## Training on any GPU machine
+
+This is how the default network was trained, for a Linux machine with an NVIDIA
+GPU, the CUDA toolkit and Rust, such as an EC2 GPU instance. The data is one
+40.3 GB public file from Hugging Face, `nodes5000pv2_UHO.binpack`
+([`nets/README.md`](nets/README.md#training) has its checksum).
+
+```bash
+export CUDA_PATH=/usr/local/cuda LD_LIBRARY_PATH=/usr/local/cuda/lib64
+cargo build --release --features cuda
+curl -L --fail --retry 8 -C - -o data.binpack "$URL"
+
+# 3000 superbatches are 50 billion positions.
+./target/release/train --data data.binpack --name chimaera-new --scale 400 --wdl 0 \
+    --superbatches 3000 --threads 12 --buffer-mb 16384 --save-rate 100
+```
+
+To continue from the default network instead of starting afresh, copy its float
+weights and add `--resume resume`:
+
+```bash
+mkdir -p resume/optimiser_state
+cp nets/chimaera-50b.weights.bin resume/optimiser_state/weights.bin
+```
+
 ## Older networks
 
 `thrawn-nn-1` and `thrawn-nn-2` have a different architecture. The networks are

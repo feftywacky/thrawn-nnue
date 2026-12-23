@@ -73,7 +73,7 @@ search margins.
 then plays the tuned values against the defaults:
 
 ```bash
-runpod/tune.sh --pod <ID> --engine ../thrawn --rev selfplay-nnue --net nets/chimaera-50b-s214.nnue \
+runpod/tune.sh --pod <ID> --engine ../thrawn --rev main --net nets/chimaera-50b-s214.nnue \
     --book book.epd --out data/tune
 ```
 

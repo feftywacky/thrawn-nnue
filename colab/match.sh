@@ -3,8 +3,8 @@
 # downloads the games. Needs the `colab` CLI, signed in.
 #
 #   match.sh --engine ~/Code/Thrawn \
-#            --new selfplay-nnue --new-net nets/chimaera-new.nnue \
-#            --base selfplay-nnue --base-net nets/chimaera-50b-s214.nnue \
+#            --new main --new-net nets/chimaera-new.nnue \
+#            --base main --base-net nets/chimaera-50b-s214.nnue \
 #            --book book.epd --games 200 --out matches/new-vs-50b
 #
 # Each side is a revision of the engine repository plus the network to embed in

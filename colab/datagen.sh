@@ -2,7 +2,7 @@
 # Generates Thrawn training data on a Colab CPU VM and downloads it as it is
 # produced. Needs the `colab` CLI, signed in (`colab sessions` must work).
 #
-#   datagen.sh --engine ~/Code/Thrawn --rev selfplay-nnue --net nets/chimaera-50b-s214.nnue \
+#   datagen.sh --engine ~/Code/Thrawn --rev main --net nets/chimaera-50b-s214.nnue \
 #              --out data/gen1 --tag gen1 --hours 6 --book book.epd --games games.txt
 #
 # The engine is built on the VM from `git archive <rev>` of the engine

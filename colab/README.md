@@ -25,7 +25,7 @@ From the root of this repository, with the engine's in `../thrawn`:
 python3 scripts/pgn_to_games.py prep/ ~/games/*.pgn          # writes prep/games.txt, prep/book.epd
 
 # 1. Data, from the current engine with its own network.
-colab/datagen.sh --engine ../thrawn --rev selfplay-nnue --net ../thrawn/nn/chimaera-50b-s214.nnue \
+colab/datagen.sh --engine ../thrawn --rev main --net ../thrawn/nn/chimaera-50b-s214.nnue \
     --out data/gen1 --tag gen1 --nodes 400 --hours 6 --games prep/games.txt --book prep/book.epd
 
 # 2. Network.
@@ -36,8 +36,8 @@ colab/train.sh --data data/gen1 --name chimaera-gen1 --out nets -- --batch-size 
 make -C ../thrawn NNUE_FILE=$PWD/nets/chimaera-gen1.nnue
 
 # 4. A rough strength check against the current network.
-colab/match.sh --engine ../thrawn --new selfplay-nnue --new-net nets/chimaera-gen1.nnue \
-    --base selfplay-nnue --base-net ../thrawn/nn/chimaera-50b-s214.nnue \
+colab/match.sh --engine ../thrawn --new main --new-net nets/chimaera-gen1.nnue \
+    --base main --base-net ../thrawn/nn/chimaera-50b-s214.nnue \
     --book book.epd --games 200 --out matches/gen1-vs-50b
 ```
 

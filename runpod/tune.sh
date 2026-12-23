@@ -3,7 +3,7 @@
 # a Runpod CPU pod, with matches around the tuning, and brings the results
 # back. This machine only starts the job and polls it.
 #
-#   tune.sh --pod ID --engine ~/Code/Thrawn --rev selfplay-nnue --net A.nnue --book book.epd --out DIR \
+#   tune.sh --pod ID --engine ~/Code/Thrawn --rev main --net A.nnue --book book.epd --out DIR \
 #           [--net-b B.nnue --pick-games N] [--spsa-games N] [--check-games N] \
 #           [--base REV --base-net FILE --final-games N] [--workers N] \
 #           [--tc-spsa 5+0.05] [--tc-match 8+0.08] [--learning-rate R] [--only A,B] [--hours H]
