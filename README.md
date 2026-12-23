@@ -1,173 +1,91 @@
 # thrawn-nnue
 
-`thrawn-nnue` is an NNUE trainer, exporter, and dataset inspection tool for [Thrawn](https://github.com/feftywacky/thrawn).
+Trainer and data tools for Chimaera, the NNUE of the chess engine
+[Thrawn](https://github.com/feftywacky/thrawn). The trainer is built on
+[bullet](https://github.com/jw1912/bullet); the engine generates the data.
 
-- Python training/export pipeline built on PyTorch
-- Native C++ bridge for reading `.binpack` datasets efficiently
+| path | what |
+|---|---|
+| `src/` | architecture constants, features and the integer reference network; `bin/train.rs` and `bin/inspect.rs` |
+| [`docs/chimaera_spec.md`](docs/chimaera_spec.md) | the contract with the engine: architecture, arithmetic, file format, verification |
+| [`nets/`](nets/README.md), `results/` | the networks, how they were trained, and their match results |
+| [`colab/`](colab/README.md) | data generation, training and matches on Colab |
+| [`runpod/`](runpod/README.md) | training and search tuning on Runpod |
+| `scripts/` | `pgn_to_games.py` (PGN to datagen inputs), `blend_labels.sh` (mixes search scores with static evaluations) |
+| `book.epd` | opening positions for matches and verification |
 
-## Layout
-
-```
-src/thrawn_nnue/   training loop, config, export, metrics, CLI
-native_binpack/    C++20 shared library for .binpack streaming
-configs/           training configs and run artifacts
-docs/              engine integration notes
-tests/             unit and regression tests
-```
-
-## Setup
-
-### 1. Python environment
-
-**Windows (PowerShell)**
-```powershell
-py -3.11 -m venv .venv
-.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-```
-
-**macOS / Linux**
-```bash
-python3.11 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-```
-
-### 2. Install PyTorch
-
-CPU-only:
-```bash
-pip install torch
-```
-
-CUDA (example):
-```bash
-pip install torch --index-url https://download.pytorch.org/whl/cu121
-```
-
-### 3. Install this repo
-
-If you want pip to manage all dependencies:
-```bash
-pip install -e .
-```
-
-If you want to keep an existing Torch build:
-```bash
-pip install --no-deps -e .
-pip install "numpy>=1.26" "matplotlib>=3.8" "tqdm>=4.66"
-```
-
-Verify:
-```bash
-thrawn-nnue --help
-```
-
-### 4. Build the native `.binpack` bridge
-
-Required for `train`, `resume`, and `inspect-binpack*` commands.
+## Build
 
 ```bash
-cmake -S native_binpack -B build/native_binpack
-cmake --build build/native_binpack --config Release
+cargo build --release                    # inspect, on any machine
+cargo build --release --features cuda    # train needs a GPU: cuda or metal
+cargo test --release
 ```
 
-Verify:
-```bash
-python -c "from thrawn_nnue.native import build_native_extension; print(build_native_extension())"
-```
+## From data to an engine
 
-**Platform notes:** Windows requires Visual Studio Build Tools with the C++ workload. macOS uses Apple clang. Linux uses a recent `g++` or `clang++`. CMake `>= 3.20` and a C++20 compiler are required on all platforms.
-
-## Configuration
-
-Configs live under `configs/`. The current training config is `configs/v1.toml` — a from-scratch run on `nodes5000pv2_UHO.binpack`. It is the only config in the repo; add your own for fine-tuning stages.
-
-Key config knobs: dataset paths, epoch/batch size, LR schedule, device settings, dataloader filtering, and WDL target shaping.
-
-## CLI
-
-### Train
+The commands assume the engine is checked out and built in `../thrawn`, with
+`thrawn` standing for its binary.
 
 ```bash
-thrawn-nnue train --config configs/v1.toml
-thrawn-nnue train --config configs/v1.toml --init-checkpoint configs/runs/v1/checkpoints/best.pt
+# 1. Self-play data. Run one process per core, each with its own seed.
+mkdir -p data
+thrawn datagen selfplay out data/a.vf nodes 400 seconds 600 seed 1
+
+# 2. Check it: repeated games, and N, the positions the training filter keeps.
+./target/release/inspect stats data/*.vf
+
+# 3. K, the sigmoid scale that best maps the scores to the game results.
+./target/release/inspect fit-scale data/*.vf
+
+# 4. Train. Writes checkpoints/chimaera-new.nnue.
+./target/release/train --data data/a.vf,data/b.vf --name chimaera-new --scale K \
+    --epochs 8 --positions N --batch-size 2048 --wdl 0.1
+
+# 5. What quantisation cost, in centipawns (40 is the last superbatch).
+./target/release/inspect compare checkpoints/chimaera-new-40/raw.bin checkpoints/chimaera-new.nnue data/a.vf
+
+# 6. Embed it in the engine.
+make -C ../thrawn NNUE_FILE=$PWD/checkpoints/chimaera-new.nnue
 ```
 
-`--init-checkpoint` warm-starts weights but resets optimizer/scheduler state.
+Batches of 2048 suit tens of millions of positions; the default of 16384 is
+for datasets where steps are plentiful. Files ending in `.binpack` are read as
+well. If the network's centipawns do not fit the engine's search margins, lower
+its [output scale](docs/chimaera_spec.md#output-scale). After changing the
+features or the arithmetic on either side, run the
+[verification](docs/chimaera_spec.md#verification).
 
-### Fine-tune
+`inspect` and `train` without arguments print their options;
+`thrawn/src/datagen.h` lists those of `thrawn datagen`.
+
+## Training on any GPU machine
+
+This is how the default network was trained, for a Linux machine with an NVIDIA
+GPU, the CUDA toolkit and Rust, such as an EC2 GPU instance. The data is one
+40.3 GB public file from Hugging Face, `nodes5000pv2_UHO.binpack`
+([`nets/README.md`](nets/README.md#training) has its checksum).
 
 ```bash
-thrawn-nnue fine-tune --config configs/my-finetune.toml --checkpoint configs/runs/v1/checkpoints/best.pt
+export CUDA_PATH=/usr/local/cuda LD_LIBRARY_PATH=/usr/local/cuda/lib64
+cargo build --release --features cuda
+curl -L --fail --retry 8 -C - -o data.binpack "$URL"
+
+# 3000 superbatches are 50 billion positions.
+./target/release/train --data data.binpack --name chimaera-new --scale 400 --wdl 0 \
+    --superbatches 3000 --threads 12 --buffer-mb 16384 --save-rate 100
 ```
 
-Use when switching datasets or optimizer settings while keeping trained weights.
-
-### Resume
+To continue from the default network instead of starting afresh, copy its float
+weights and add `--resume resume`:
 
 ```bash
-thrawn-nnue resume --checkpoint configs/runs/v1/checkpoints/step_00010000.pt
+mkdir -p resume/optimiser_state
+cp nets/chimaera-50b.weights.bin resume/optimiser_state/weights.bin
 ```
 
-### Export
+## Older networks
 
-```bash
-thrawn-nnue export --checkpoint configs/runs/v1/checkpoints/best.pt --out configs/runs/v1/model.nnue
-thrawn-nnue export --checkpoint configs/runs/v1/checkpoints/best.pt --out configs/runs/v1/model.nnue --verify
-```
-
-`best.pt` is continuously replaced with the best validation checkpoint. `epoch_####_best.pt` is the epoch-stamped copy of the same checkpoint.
-
-### Verify export
-
-```bash
-thrawn-nnue verify-export --checkpoint configs/runs/v1/checkpoints/best.pt --nnue configs/runs/v1/model.nnue
-thrawn-nnue verify-export ... --fen "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w - - 0 1"
-```
-
-Add `--json` for full quantization diagnostics.
-
-### Inspect datasets
-
-```bash
-thrawn-nnue inspect-binpack --path /path/to/data.binpack
-thrawn-nnue inspect-binpack --path /path/to/data.binpack --sample-entries 1000000
-thrawn-nnue inspect-binpack-dir --path /path/to/data --jobs 4 --sample-entries 1000000
-```
-
-### Metrics and plots
-
-```bash
-thrawn-nnue metrics --run-dir configs/runs/v1
-thrawn-nnue metrics --run-dir configs/runs/v1 --json
-```
-
-### Tests
-
-```bash
-thrawn-nnue test
-```
-
-## Typical Workflow
-
-1. Build the native bridge.
-2. Inspect your dataset with `inspect-binpack`.
-3. Edit a TOML config under `configs/`.
-4. Train with `thrawn-nnue train`.
-5. Fine-tune with `thrawn-nnue fine-tune` when switching to better data.
-6. Resume with `thrawn-nnue resume` if interrupted.
-7. Check `thrawn-nnue metrics` for loss/MAE plots.
-8. Export with `thrawn-nnue export --verify`.
-9. Integrate the `.nnue` file — see [docs/nnue_spec.md](docs/nnue_spec.md).
-
-## Troubleshooting
-
-**`train` or `inspect-binpack` fails immediately** — the native bridge didn't build or load. Re-run the CMake build and verify with:
-```bash
-python -c "from thrawn_nnue.native import build_native_extension; print(build_native_extension())"
-```
-
-**CUDA not detected** — you likely have a CPU-only or mismatched Torch wheel. Reinstall Torch first, then reinstall this repo.
-
-**`score` and `cp` differ in export output** — that is expected. `cp` is a display conversion (`score * 100 / 208`). See [docs/nnue_spec.md](docs/nnue_spec.md) for the engine-facing score contract.
+`thrawn-nn-1` and `thrawn-nn-2` have a different architecture. The networks are
+in the [releases](https://github.com/feftywacky/thrawn-nnue/releases), and the
+code that trained them is in the history under the tags of the same names.

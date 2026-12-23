@@ -1,9 +1,17 @@
-build/
-__pycache__/
-*.pyc
-venv
-.venv
-*.egg-info
+# Build output (one directory per cargo target dir)
+/target*/
+
+# Local data, checkpoints and networks
 /data
-/configs/runs
+checkpoints/
+*.vf
+*.binpack
+*.nnue
+*.raw.bin
+/prep
+/matches
+# The networks worth keeping in the repository (nets/README.md)
+!/nets/*.nnue
+
+__pycache__/
 .DS_Store

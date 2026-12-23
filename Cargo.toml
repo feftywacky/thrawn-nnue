@@ -1,0 +1,23 @@
+[package]
+name = "chimaera"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.87"
+description = "bullet-based trainer and data tooling for Thrawn's Chimaera NNUE"
+license = "MIT"
+
+# bullet is pinned to one upstream commit: its model-building API is not stable,
+# and the exported network layout depends on it.
+[dependencies]
+bullet_lib = { git = "https://github.com/jw1912/bullet", rev = "d8a6bee2654fa47c2ac826a5562d72287d703016", package = "bullet_lib" }
+bullet-trainer = { git = "https://github.com/jw1912/bullet", rev = "d8a6bee2654fa47c2ac826a5562d72287d703016" }
+bulletformat = "1.8.0"
+montyformat = "0.9.2"
+viriformat = "2.0.1"
+
+[features]
+cuda = ["bullet_lib/cuda", "bullet-trainer/cuda"]
+metal = ["bullet_lib/metal", "bullet-trainer/metal"]
+
+[profile.release]
+debug = false

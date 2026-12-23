@@ -1,0 +1,9 @@
+Results of new vs base (8+0.08, 1t, 32MB, book.epd):
+Elo: -34.86 +/- 27.57, nElo: -61.42 +/- 48.15
+LOS: 0.62 %, DrawRatio: 44.00 %, PairsRatio: 0.51
+Games: 200, Wins: 24, Losses: 44, Draws: 132, Points: 90.0 (45.00 %)
+Ptnml(0-2): [3, 34, 44, 18, 1], WL/DD Ratio: 0.10
+--------------------------------------------------
+Finished match
+Total Time: 00:40:49 (hours:minutes:seconds)
+DONE 0
