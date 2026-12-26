@@ -14,6 +14,9 @@
 //!                                    -> integer reference evaluation
 //!   inspect loss <net.nnue> <wdl> <file.vf>...   the training loss of the
 //!                                    integer network on data it was not trained on
+//!   inspect reorder <net.nnue> <out.nnue>   FENs on stdin -> the same network
+//!                                    with units that are active together side by
+//!                                    side, which the engine evaluates faster
 
 use std::{
     fs::File,
@@ -21,10 +24,10 @@ use std::{
 };
 
 use chimaera::{
-    arch::OUTPUT_BUCKETS,
+    arch::{HALF, OUTPUT_BUCKETS, PK_HIDDEN},
     data::should_keep,
     features::{Features, board_from_fen, bucket, extract},
-    net::QuantNet,
+    net::{QuantNet, Trace, reorder},
 };
 use viriformat::{
     chess::{board::Board, piece::Colour},
@@ -350,6 +353,100 @@ fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
     println!("mean |eval - score|  {:.1} cp (both clamped to 2000)", abs_error / n);
 }
 
+/// For every unit of a layer, a bit for each sample in which it is active.
+type Activity = Vec<Vec<u64>>;
+
+/// Neighbouring units the engine skips together when all of them are zero.
+const GROUP: usize = 4;
+
+/// Samples in which any unit of the group is active.
+fn samples_in_use(activity: &Activity, group: &[usize]) -> u64 {
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| activity[group[i]].as_slice());
+    let any = a.iter().zip(b).zip(c).zip(d).map(|(((a, b), c), d)| a | b | c | d);
+    any.map(|word| u64::from(word.count_ones())).sum()
+}
+
+/// An order of the units in which those active in the same samples share groups,
+/// so that few groups are in use at a time.
+fn group_units(activity: &Activity) -> Vec<usize> {
+    // Every group starts from the most active unit left, and takes the units
+    // that are most often active together with it, less what they add to it.
+    let alone: Vec<u64> = (0..activity.len()).map(|u| samples_in_use(activity, &[u; GROUP])).collect();
+    let mut left: Vec<usize> = (0..activity.len()).collect();
+    left.sort_by_key(|&u| std::cmp::Reverse(alone[u]));
+    let mut order = Vec::with_capacity(activity.len());
+    while !left.is_empty() {
+        let mut group = [left.remove(0); GROUP];
+        for i in 1..GROUP {
+            let growth = |u: usize| {
+                group[i] = u;
+                samples_in_use(activity, &group) as i64 - alone[u] as i64
+            };
+            let best = left.iter().copied().map(growth).enumerate().min_by_key(|&(_, growth)| growth).unwrap().0;
+            group[i] = left.remove(best);
+        }
+        order.extend(group);
+    }
+
+    // Then units change places for as long as that lowers the total.
+    let mut in_use: Vec<u64> = order.chunks(GROUP).map(|group| samples_in_use(activity, group)).collect();
+    let mut improved = true;
+    while improved {
+        improved = false;
+        for i in 0..order.len() {
+            for j in (i / GROUP + 1) * GROUP..order.len() {
+                let (a, b) = (i / GROUP, j / GROUP);
+                order.swap(i, j);
+                let new = [a, b].map(|group| samples_in_use(activity, &order[group * GROUP..][..GROUP]));
+                if new[0] + new[1] < in_use[a] + in_use[b] {
+                    [in_use[a], in_use[b]] = new;
+                    improved = true;
+                } else {
+                    order.swap(i, j);
+                }
+            }
+        }
+    }
+    order
+}
+
+/// Writes the same network with units that are active together side by side.
+fn reorder_units(path: &str, out: &str) {
+    let net = load_quant(path);
+    let traces: Vec<_> = fens()
+        .iter()
+        .map(|fen| net.trace(&board_from_fen(fen).unwrap_or_else(|e| panic!("bad FEN '{fen}': {e}"))))
+        .collect();
+
+    // Each perspective of each position is a sample.
+    let order = |name: &str, width: usize, layer: fn(&Trace) -> &[u8]| {
+        let samples: Vec<&[u8]> = traces.iter().flat_map(|t| layer(t).chunks(width)).collect();
+        let word = |unit: usize, samples: &[&[u8]]| {
+            samples.iter().enumerate().fold(0, |word, (i, s)| word | u64::from(s[unit] != 0) << i)
+        };
+        let activity: Activity = (0..width).map(|unit| samples.chunks(64).map(|s| word(unit, s)).collect()).collect();
+        let mean_in_use = |order: &[usize]| {
+            let total: u64 = order.chunks(GROUP).map(|group| samples_in_use(&activity, group)).sum();
+            total as f64 / samples.len() as f64
+        };
+        let old: Vec<usize> = (0..width).collect();
+        let new = group_units(&activity);
+        println!(
+            "{name}: {:.1} of {} groups in use instead of {:.1}",
+            mean_in_use(&new),
+            width / GROUP,
+            mean_in_use(&old)
+        );
+        new
+    };
+    let units = order("accumulator", HALF, |t| &t.x);
+    let hidden = order("pawn encoder", PK_HIDDEN, |t| &t.hidden);
+
+    let bytes = std::fs::read(path).unwrap();
+    let bytes = reorder(&bytes, &units, &hidden).unwrap();
+    std::fs::write(out, bytes).unwrap_or_else(|e| panic!("cannot write {out}: {e}"));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -360,12 +457,14 @@ fn main() {
         Some("features") => features(),
         Some("eval") if args.len() == 2 => eval(&args[1]),
         Some("loss") if args.len() > 3 => loss(&args[1], args[2].parse().expect("wdl"), &args[3..]),
+        Some("reorder") if args.len() == 3 => reorder_units(&args[1], &args[2]),
         _ => {
             eprintln!(
                 "usage: inspect stats <file.vf>... | count <file.vf>... | dedup <out.vf> <file.vf>... \
                  | fit-scale <file.vf>... \
                  | features < fens \
-                 | eval <net.nnue> [< fens] | loss <net.nnue> <wdl> <file.vf>..."
+                 | eval <net.nnue> [< fens] | loss <net.nnue> <wdl> <file.vf>... \
+                 | reorder <net.nnue> <out.nnue> < fens"
             );
             std::process::exit(2);
         }

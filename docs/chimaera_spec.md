@@ -334,6 +334,23 @@ lower it until the network's centipawns fit them, and embed the result:
 python3 -c "import struct, sys; f = open(sys.argv[1], 'r+b'); f.seek(36); f.write(struct.pack('<i', int(sys.argv[2])))" net.nnue 200
 ```
 
+### Order of the units
+
+The 512 units of the pairwise activation and the 64 of the encoder's hidden layer
+can be put in any order without changing an evaluation, as long as every table is
+reordered with them. The engine skips groups of four neighbouring units that are
+all zero, so `inspect reorder` puts units together that are active in the same
+positions:
+
+```bash
+inspect reorder net.nnue out.nnue < search.epd
+```
+
+It takes the positions from the search rather than from games, since those are the
+ones the engine evaluates: `search.epd` holds 4,000 of them. For `chimaera-v2-5b`
+the groups in use fall from 109 to 78 of 256 in L1, and from 14.7 to 11.6 of 16 in
+the encoder.
+
 ## Engine implementation
 
 ### Accumulators are diffed, not replayed
@@ -402,13 +419,18 @@ piece-square rows of a 40 MB table, at places that differ from node to node.
 | L1, encoder output | `dpbusd` (VNNI) or `maddubs`+`madd` | `maddubs`+`madd` | `sdot`, or `vmull`+`vpadal` |
 | L2 | `madd_epi16` over input pairs | same | `vmlal_n` after `vld2` |
 
-On x86 two int8 rows are widened and added in one step: interleaving their bytes
-and multiplying by one with `maddubs` leaves the int16 sums. The interleaving
-works inside 128-bit lanes, so the accumulator's elements are stored in the order
-it produces, and the bias and the encoder's gate are put in that order once.
+On x86 two int8 rows are widened and applied in one step: interleaving their bytes
+and multiplying them by a pair of signs with `maddubs` leaves the int16 sums, so
+an added row can share a step with a removed one. `maddubs` takes one unsigned
+factor, so the engine adds 128 to every weight of the rows when it loads the
+network; that cancels in a pair of opposite signs, and is subtracted once for the
+others. The interleaving works inside 128-bit lanes, so the accumulator's elements
+are stored in the order it produces, and the bias and the encoder's gate are put
+in that order once.
 
-L1 only visits the 4-byte chunks of `x` that are non-zero; the trainer's
-`--l1-reg` penalty on the mean of `x` buys that sparsity. Inputs to every int8
+L1 only visits the 4-byte chunks of `x` that are non-zero. The trainer's
+`--l1-reg` penalty on the mean of `x` buys that sparsity, and the
+[order of the units](#order-of-the-units) makes the most of it. Inputs to every int8
 dot product are at most 127, which keeps the `maddubs` intermediates from
 saturating and lets NEON treat them as signed.
 
