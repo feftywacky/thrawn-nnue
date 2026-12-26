@@ -15,6 +15,9 @@ bulletformat = "1.8.0"
 montyformat = "0.9.2"
 viriformat = "2.0.1"
 
+[dev-dependencies]
+bullet-compiler = { git = "https://github.com/jw1912/bullet", rev = "d8a6bee2654fa47c2ac826a5562d72287d703016" }
+
 [features]
 cuda = ["bullet_lib/cuda", "bullet-trainer/cuda"]
 metal = ["bullet_lib/metal", "bullet-trainer/metal"]
