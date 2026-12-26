@@ -9,6 +9,7 @@ pub mod arch;
 pub mod data;
 pub mod features;
 pub mod net;
+pub mod threats;
 
 /// Positions printed by `train` (float model) and `inspect eval` (references)
 /// so the three forward passes can be compared by eye and by script.

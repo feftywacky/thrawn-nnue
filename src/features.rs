@@ -6,9 +6,11 @@
 //! same indices.
 
 use bulletformat::ChessBoard;
-use montyformat::chess::Attacks;
 
-use crate::arch::*;
+use crate::{
+    arch::*,
+    threats::{self, for_each_threat},
+};
 
 pub const PAWN: usize = 0;
 pub const KNIGHT: usize = 1;
@@ -51,98 +53,19 @@ impl Board {
     }
 }
 
-fn squares(mut bb: u64, mut f: impl FnMut(usize)) {
+pub fn squares(mut bb: u64, mut f: impl FnMut(usize)) {
     while bb != 0 {
         f(bb.trailing_zeros() as usize);
         bb &= bb - 1;
     }
 }
 
-fn pawn_attacks(pawns: u64, colour: usize) -> u64 {
+pub fn pawn_attacks(pawns: u64, colour: usize) -> u64 {
     if colour == 0 {
         ((pawns & !FILE_A) << 7) | ((pawns & !FILE_H) << 9)
     } else {
         ((pawns & !FILE_A) >> 9) | ((pawns & !FILE_H) >> 7)
     }
-}
-
-/// Squares attacked by one colour, split by attacker class. Sliders stop at the
-/// first piece of either colour; there is no x-ray.
-#[derive(Clone, Copy, Default)]
-struct AttackSet {
-    pawn: u64,
-    minor: u64,
-    rook: u64,
-    all: u64,
-}
-
-fn attack_set(board: &Board, colour: usize) -> AttackSet {
-    let occ = board.occupied();
-    let mut set = AttackSet { pawn: pawn_attacks(board.of(colour, PAWN), colour), ..Default::default() };
-
-    squares(board.of(colour, KNIGHT), |sq| set.minor |= Attacks::knight(sq));
-    squares(board.of(colour, BISHOP), |sq| set.minor |= Attacks::bishop(sq, occ));
-    squares(board.of(colour, ROOK), |sq| set.rook |= Attacks::rook(sq, occ));
-
-    let mut rest = Attacks::king(board.king_square(colour));
-    squares(board.of(colour, QUEEN), |sq| rest |= Attacks::queen(sq, occ));
-
-    set.all = set.pawn | set.minor | set.rook | rest;
-    set
-}
-
-/// Pieces of `colour` that are the only piece between their own king and an
-/// enemy slider aimed at it.
-fn pinned(board: &Board, colour: usize) -> u64 {
-    let them = colour ^ 1;
-    let occ = board.occupied();
-    let king = board.king_square(colour);
-
-    let rook_like = board.of(them, ROOK) | board.of(them, QUEEN);
-    let bishop_like = board.of(them, BISHOP) | board.of(them, QUEEN);
-
-    let mut result = 0;
-    squares(Attacks::rook(king, 0) & rook_like, |sniper| {
-        let between = Attacks::rook(king, 1 << sniper) & Attacks::rook(sniper, 1 << king) & occ;
-        if between.count_ones() == 1 {
-            result |= between & board.colour[colour];
-        }
-    });
-    squares(Attacks::bishop(king, 0) & bishop_like, |sniper| {
-        let between = Attacks::bishop(king, 1 << sniper) & Attacks::bishop(sniper, 1 << king) & occ;
-        if between.count_ones() == 1 {
-            result |= between & board.colour[colour];
-        }
-    });
-    result
-}
-
-/// The three tension planes, each over both colours' non-king pieces.
-///
-/// - lesser:  attacked by an enemy piece of a cheaper class (pawn < minor < rook < queen)
-/// - hanging: attacked by any enemy piece, defended by none, and not `lesser`
-/// - pinned:  absolutely pinned to its own king
-pub fn tension(board: &Board) -> [u64; TEN_FLAGS] {
-    let attacks = [attack_set(board, 0), attack_set(board, 1)];
-    let mut planes = [0u64; TEN_FLAGS];
-
-    for colour in 0..2 {
-        let enemy = attacks[colour ^ 1];
-        let minors = board.of(colour, KNIGHT) | board.of(colour, BISHOP);
-        let rooks = board.of(colour, ROOK);
-        let queens = board.of(colour, QUEEN);
-
-        let lesser =
-            ((minors | rooks | queens) & enemy.pawn) | ((rooks | queens) & enemy.minor) | (queens & enemy.rook);
-        let non_king = board.colour[colour] & !board.piece[KING];
-        let hanging = non_king & enemy.all & !attacks[colour].all & !lesser;
-
-        planes[TEN_LESSER] |= lesser;
-        planes[TEN_HANGING] |= hanging;
-        planes[TEN_PINNED] |= pinned(board, colour);
-    }
-
-    planes
 }
 
 /// How one side looks at the board: vertical flip so its own back rank is
@@ -163,7 +86,18 @@ impl View {
         let xor = flip ^ mirror;
         let oriented = king ^ xor;
         let king_index = (oriented >> 3) * 4 + (oriented & 7) - 4;
-        Self { xor, bucket: KING_BUCKET[king_index], own_zone: ((oriented & 7) - 4) / 2 }
+        let facing_queen = usize::from(board.of(colour ^ 1, QUEEN) != 0);
+        Self {
+            xor,
+            bucket: facing_queen * KING_BUCKETS + KING_BUCKET[king_index],
+            own_zone: ((oriented & 7) - 4) / 2,
+        }
+    }
+
+    /// The board as it is.
+    #[cfg(test)]
+    pub fn identity() -> Self {
+        Self { xor: 0, bucket: 0, own_zone: 0 }
     }
 
     pub fn orient(&self, square: usize) -> usize {
@@ -175,42 +109,32 @@ impl View {
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub struct Features {
     pub kps: Vec<i32>,
-    pub ten: Vec<i32>,
+    pub thr: Vec<i32>,
     pub pk: Vec<i32>,
 }
 
 impl Features {
     pub fn sorted(mut self) -> Self {
         self.kps.sort_unstable();
-        self.ten.sort_unstable();
+        self.thr.sort_unstable();
         self.pk.sort_unstable();
         self
     }
 }
 
-/// Calls `kps`, `ten` and `pk` once per active feature of `colour`'s perspective.
-pub fn map_features(
+/// Calls `kps` and `pk` once per active feature of `colour`'s perspective.
+pub fn map_placement(
     board: &Board,
-    planes: &[u64; TEN_FLAGS],
+    view: &View,
     colour: usize,
     mut kps: impl FnMut(usize),
-    mut ten: impl FnMut(usize),
     mut pk: impl FnMut(usize),
 ) {
-    let view = View::new(board, colour);
-
     for side in 0..2 {
         let rel = usize::from(side != colour);
         for piece in PAWN..=KING {
             let plane = view.bucket * KPS_PLANE + (rel * 6 + piece) * 64;
             squares(board.of(side, piece), |sq| kps(plane + view.orient(sq)));
-        }
-        for piece in PAWN..=QUEEN {
-            let pieces = board.of(side, piece);
-            for (flag, tension) in planes.iter().enumerate() {
-                let plane = flag * TEN_PLANE + (rel * 5 + piece) * 64;
-                squares(pieces & tension, |sq| ten(plane + view.orient(sq)));
-            }
         }
     }
 
@@ -222,19 +146,28 @@ pub fn map_features(
 
 /// Both perspectives' features: `[side to move, other side]`.
 pub fn extract(board: &Board) -> [Features; 2] {
-    let planes = tension(board);
     let mut out = [Features::default(), Features::default()];
+    let views = [View::new(board, 0), View::new(board, 1)];
     for (colour, features) in out.iter_mut().enumerate() {
-        map_features(
+        map_placement(
             board,
-            &planes,
+            &views[colour],
             colour,
             |i| features.kps.push(i as i32),
-            |i| features.ten.push(i as i32),
             |i| features.pk.push(i as i32),
         );
     }
+    for_each_threat(board, |threat| {
+        for (colour, features) in out.iter_mut().enumerate() {
+            features.thr.push(threats::input(&threat, &views[colour], colour) as i32);
+        }
+    });
     out
+}
+
+/// The output bucket of a side-to-move-relative board.
+pub fn bucket(board: &Board) -> usize {
+    output_bucket(board.occupied().count_ones(), board.of(0, QUEEN) != 0, board.of(1, QUEEN) != 0)
 }
 
 /// Parses a FEN into the side-to-move-relative board used everywhere here.
@@ -256,10 +189,14 @@ mod tests {
         assert_eq!(stm, ntm);
         assert_eq!(stm.kps.len(), 32);
         assert_eq!(stm.pk.len(), 18);
-        assert!(stm.ten.is_empty());
-        // King on e1 is already on files e..h: bucket 0, no mirror.
-        assert!(stm.kps.contains(&((KING * 64 + 4) as i32)));
-        assert!(stm.kps.contains(&(((6 + KING) * 64 + 60) as i32)));
+        // King on e1 is already on files e..h: king bucket 0, no mirror, and
+        // the opponent has a queen.
+        let plane = KING_BUCKETS * KPS_PLANE;
+        assert!(stm.kps.contains(&((plane + KING * 64 + 4) as i32)));
+        assert!(stm.kps.contains(&((plane + (6 + KING) * 64 + 60) as i32)));
+        // Each side: the rooks defend a knight and a pawn each, the knights a
+        // pawn, the bishops two pawns, the queen a bishop and three pawns.
+        assert_eq!(stm.thr.len(), 2 * (4 + 2 + 4 + 4));
     }
 
     #[test]
@@ -271,26 +208,10 @@ mod tests {
     }
 
     #[test]
-    fn tension_flags() {
-        // The c5 pawn attacks the d4 queen and the b4 pawn attacks the a5
-        // knight: both are attacked by something cheaper.
-        let board = board_from_fen("4k3/1b6/8/n1p3B1/1P1Q4/8/8/1R2K3 w - - 0 1").unwrap();
-        let planes = tension(&board);
-        let bit = |s: &str| {
-            let b = s.as_bytes();
-            1u64 << ((b[1] - b'1') as usize * 8 + (b[0] - b'a') as usize)
-        };
-        assert_eq!(planes[TEN_LESSER], bit("d4") | bit("a5"));
-        // b4 is attacked by c5 but defended by the rook and queen. c5 is
-        // attacked by b4 and d4 and defended by nothing. b7 is not attacked:
-        // b4 blocks the rook.
-        assert_eq!(planes[TEN_HANGING], bit("c5"));
-        assert_eq!(planes[TEN_PINNED], 0);
-
-        // Knight e4 is pinned to the e1 king by the e8 rook.
-        let board = board_from_fen("4r1k1/8/8/8/4N3/8/8/4K3 w - - 0 1").unwrap();
-        let planes = tension(&board);
-        assert_eq!(planes[TEN_PINNED], bit("e4"));
-        assert_eq!(planes[TEN_HANGING], bit("e4"));
+    fn queens_choose_the_buckets() {
+        // Only the side to move has a queen: its opponent faces one.
+        let board = board_from_fen("3rk3/8/8/8/8/8/8/3QK3 w - - 0 1").unwrap();
+        assert_eq!(bucket(&board), 2 * MEN_BUCKETS);
+        assert_eq!([0, 1].map(|colour| View::new(&board, colour).bucket), [0, KING_BUCKETS]);
     }
 }

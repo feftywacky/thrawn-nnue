@@ -4,15 +4,18 @@
 # touches this machine; this script only starts the run and polls it.
 #
 #   train_binpack.sh --gpu "GPU TYPE[,GPU TYPE...]" --url URL[,URL...] --name NAME --out DIR \
-#                    [--superbatches N] [--resume-net FILE.nnue] [--hours H] [-- trainer options]
+#                    [--superbatches N] [--resume-weights FILE.weights.bin] [--subset GIGABYTES]
+#                    [--hours H] [-- trainer options]
 #
 # A superbatch is 1024 batches of 16384 positions (16.8 million), so
 # --superbatches 600 (the default) is 10 billion positions.
 #
-# --resume-net continues from an exported network (a fine-tune): its float
-# weights are rebuilt here (`inspect unquantise`, so build inspect first) and
-# uploaded. Before the real run the pod exports them again untrained and
-# compares the result with the network, and stops if they differ.
+# --resume-weights continues from the float weights of an earlier run (a
+# fine-tune).
+#
+# --subset takes only that many gigabytes of each file, in ranges spread evenly
+# over it (scripts/binpack_subset.py). A gigabyte is about 200 million positions,
+# so a short run need not download a file it will not read.
 #
 # The newest checkpoint is downloaded as NAME.partial.nnue on every poll, and
 # with the finished network come its float weights (NAME.weights.bin, what
@@ -23,12 +26,13 @@ HERE=$(cd "$(dirname "$0")/../colab" && pwd)
 source "$HERE/common.sh"
 REPO=$(git -C "$HERE" rev-parse --show-toplevel)
 GPU="" URL="" NAME="" OUT="" SUPERBATCHES=600 HOURS=3 EXTRA="" GPU_WAIT=0 SESSION=thrawn-train POLL=${POLL:-300}
-RESUME_NET=""
+RESUME_WEIGHTS="" SUBSET=""
 usage() { sed -n '2,/^[^#]/s/^# \{0,1\}//p' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
     case "$1" in
         --gpu) GPU=$2 ;; --url) URL=$2 ;; --name) NAME=$2 ;; --out) OUT=$2 ;;
-        --superbatches) SUPERBATCHES=$2 ;; --hours) HOURS=$2 ;; --resume-net) RESUME_NET=$2 ;;
+        --superbatches) SUPERBATCHES=$2 ;; --hours) HOURS=$2 ;; --resume-weights) RESUME_WEIGHTS=$2 ;;
+        --subset) SUBSET=$2 ;;
         --) shift; EXTRA="$*"; break ;;
         *) usage ;;
     esac
@@ -39,10 +43,8 @@ mkdir -p "$OUT"
 STAGE=$(mktemp -d)
 
 RESUME=""
-if [ -n "$RESUME_NET" ]; then
-    INSPECT="$REPO/target/release/inspect"
-    [ -x "$INSPECT" ] && [ -f "$RESUME_NET" ] || { echo "--resume-net needs the network and a built inspect" >&2; exit 2; }
-    "$INSPECT" unquantise "$RESUME_NET" "$STAGE/resume" > /dev/null || exit 1
+if [ -n "$RESUME_WEIGHTS" ]; then
+    [ -f "$RESUME_WEIGHTS" ] || { echo "no such file: $RESUME_WEIGHTS" >&2; exit 2; }
     RESUME="--resume resume"
 fi
 
@@ -64,8 +66,7 @@ vm_start || exit 75
 vm_upload 900 "$STAGE/chimaera-src.tar.gz" "$REMOTE/chimaera-src.tar.gz" || exit 1
 if [ -n "$RESUME" ]; then
     pod_ssh 60 "mkdir -p $REMOTE/resume/optimiser_state" || exit 1
-    vm_upload 900 "$STAGE/resume/optimiser_state/weights.bin" "$REMOTE/resume/optimiser_state/weights.bin" || exit 1
-    vm_upload 900 "$RESUME_NET" "$REMOTE/resume/original.nnue" || exit 1
+    vm_upload 900 "$RESUME_WEIGHTS" "$REMOTE/resume/optimiser_state/weights.bin" || exit 1
 fi
 vm_job setup 1500 > "$OUT/$NAME.setup.log" 2>&1 || { tail -n 20 "$OUT/$NAME.setup.log"; exit 1; }
 echo "$(date '+%H:%M') trainer built"
@@ -81,23 +82,13 @@ rm -f EXIT; mkdir -p binpacks checkpoints
 fail() { echo "\$1"; echo 1 > EXIT; exit 1; }
 begin=\$(date +%s)
 for entry in $FILES; do
-    curl -sL --fail --retry 8 --retry-delay 10 -C - -o "\${entry%%|*}" "\${entry#*|}" || fail "download failed: \${entry#*|}"
+    if [ -n "$SUBSET" ]; then
+        python3 chimaera/scripts/binpack_subset.py "\${entry#*|}" "\${entry%%|*}" "$SUBSET" || fail "download failed: \${entry#*|}"
+    else
+        curl -sL --fail --retry 8 --retry-delay 10 -C - -o "\${entry%%|*}" "\${entry#*|}" || fail "download failed: \${entry#*|}"
+    fi
 done
 echo "downloaded \$(du -sh binpacks | cut -f1) in \$(( \$(date +%s) - begin )) s"
-if [ -n "$RESUME" ]; then
-    # The uploaded weights, exported untrained (learning rate 0), must be the
-    # network they were rebuilt from.
-    chimaera/target/release/train --data $DATA --out roundtrip --name roundtrip $EXTRA $RESUME \
-        --superbatches 1 --batches 1 --batch-size 16384 --lr 0 --final-lr 0 --warmup-batches 0 \
-        --threads 4 --buffer-mb 512 --save-rate 1 > roundtrip.log 2>&1 || fail "the untrained export failed: \$(tail -n 3 roundtrip.log)"
-    python3 - <<'PY' || fail "the rebuilt weights do not export to the network they came from"
-a = open("resume/original.nnue", "rb").read()[64:]
-b = open("roundtrip/roundtrip.nnue", "rb").read()[64:]
-differing = sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
-print(f"untrained export: {differing} of {len(a)} bytes differ from the network")
-raise SystemExit(differing > len(a) // 2000)
-PY
-fi
 ( while [ ! -e EXIT ]; do nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader >> gpu.log; sleep 30; done ) &
 chimaera/target/release/train --data $DATA --out checkpoints --name $NAME \
     --superbatches $SUPERBATCHES --batches 1024 --batch-size 16384 $RESUME $EXTRA > train.log 2>&1

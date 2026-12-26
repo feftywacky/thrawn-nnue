@@ -31,8 +31,7 @@ colab/datagen.sh --engine ../thrawn --rev main --net ../thrawn/nn/chimaera-50b-s
 # 2. Network.
 colab/train.sh --data data/gen1 --name chimaera-gen1 --out nets -- --batch-size 2048 --wdl 0.1
 
-# 3. Check and embed.
-./target/release/inspect compare nets/chimaera-gen1.raw.bin nets/chimaera-gen1.nnue data/gen1/<any>.vf
+# 3. Embed.
 make -C ../thrawn NNUE_FILE=$PWD/nets/chimaera-gen1.nnue
 
 # 4. A rough strength check against the current network.

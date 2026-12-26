@@ -225,19 +225,19 @@ def status():
         plain = [re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", line) for line in lines if line.strip()]
         print("\n".join(plain[-6:]))
     name = setting("THRAWN_NAME", "net")
-    saved = [path for path in CHECKPOINTS.glob(f"{name}-*/raw.bin") if path.parent.name[len(name) + 1:].isdigit()]
-    last = max(saved, key=lambda path: int(path.parent.name[len(name) + 1:])) if saved else None
+    saved = [path for path in CHECKPOINTS.glob(f"{name}-*") if path.name[len(name) + 1:].isdigit()]
+    last = max(saved, key=lambda path: int(path.name[len(name) + 1:])) if saved else None
     if last:
         # A checkpoint is a loadable network. The driver fetches each as it
         # appears, so a session that is taken away leaves more than nothing.
         # One still being written is left for the next poll.
-        quantised = last.parent / "quantised.bin"
+        quantised = last / "quantised.bin"
         if quantised.exists() and time.time() - quantised.stat().st_mtime > 10:
             print(f"CHECKPOINT {quantised}")
     if EXIT_CODE.exists():
         print(f"DONE {EXIT_CODE.read_text().strip()}")
         if last:
-            print(f"RAW {last}")
+            print(f"WEIGHTS {last}/optimiser_state/weights.bin")
 
 
 def loss():
