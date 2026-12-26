@@ -42,10 +42,7 @@ thrawn datagen selfplay out data/a.vf nodes 400 seconds 600 seed 1
 ./target/release/train --data data/a.vf,data/b.vf --name chimaera-new --scale K \
     --epochs 8 --positions N --batch-size 2048 --wdl 0.1
 
-# 5. What quantisation cost, in centipawns (40 is the last superbatch).
-./target/release/inspect compare checkpoints/chimaera-new-40/raw.bin checkpoints/chimaera-new.nnue data/a.vf
-
-# 6. Embed it in the engine.
+# 5. Embed it in the engine.
 make -C ../thrawn NNUE_FILE=$PWD/checkpoints/chimaera-new.nnue
 ```
 

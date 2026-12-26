@@ -56,12 +56,13 @@ runpod/train_binpack.sh --gpu "NVIDIA RTX PRO 4500 Blackwell" --name chimaera-ne
     --superbatches 600 -- --scale 400 --wdl 0.0 --threads 12 --buffer-mb 16384 --save-rate 100
 ```
 
-600 superbatches are 10 billion positions: 32 minutes on an RTX PRO 4500 at 5.2
-million a second. `--hours` (default 3) is the pod's deadline here.
+600 superbatches are 10 billion positions. `--hours` (default 3) is the pod's
+deadline here. The speed is about 1.0 million positions a second on an RTX
+A5000, limited by the GPU: 17 minutes for a billion, which costs $0.08 there.
 
-`--resume-net FILE.nnue` fine-tunes an exported network. `inspect unquantise`
-rebuilds its float weights, and the pod checks before training that they export
-back to the same network (at most 0.05% of the bytes may differ).
+`--subset GB` downloads only that much of each file, in ranges spread evenly over
+it; a gigabyte is about 200 million positions. `--resume-weights
+FILE.weights.bin` fine-tunes from the float weights of an earlier run.
 
 A network trained at `--scale 400` needs a lower
 [output scale](../docs/chimaera_spec.md#output-scale) to fit the engine's
