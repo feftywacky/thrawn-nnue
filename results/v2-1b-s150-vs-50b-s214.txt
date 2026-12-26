@@ -1,0 +1,4 @@
+Elo: -71.34 +/- 17.25
+LOS: 0.00 %, DrawRatio: 50.00 %
+Games: 400, Wins: 22, Losses: 103, Draws: 275, Points: 159.5 (39.88 %)
+Ptnml(0-2): [9, 77, 100, 14, 0]

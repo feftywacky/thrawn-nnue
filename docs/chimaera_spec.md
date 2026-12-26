@@ -247,6 +247,9 @@ evaluation is: the absolute error of the win probability `sigmoid(cp / scale)`.
 doubt = clamp(out_doubt * 128 / 4161600, 0, 255)                in 1/1024
 ```
 
+The engine works it out for traces only: no use of it in the search has gained
+strength so far ([matches](../nets/README.md#matches)).
+
 ### Scales
 
 "One" below is the integer that represents 1.0 at that point of the network.
