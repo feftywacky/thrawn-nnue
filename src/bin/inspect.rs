@@ -12,13 +12,8 @@
 //!                                    comparing against the engine's `nnue features`
 //!   inspect eval <net.nnue>          FENs on stdin (or the built-in probe set)
 //!                                    -> integer reference evaluation
-//!   inspect eval-raw <raw.bin> <scale>   the same through the float weights
-//!   inspect compare <raw.bin> <net.nnue> <file.vf>   quantisation error of the
-//!                                    integer network over a dataset's positions
 //!   inspect loss <net.nnue> <wdl> <file.vf>...   the training loss of the
 //!                                    integer network on data it was not trained on
-//!   inspect unquantise <net.nnue> <dir>   float weights of an exported network,
-//!                                    for `train --resume <dir>`
 
 use std::{
     fs::File,
@@ -26,9 +21,10 @@ use std::{
 };
 
 use chimaera::{
+    arch::OUTPUT_BUCKETS,
     data::should_keep,
-    features::{Features, board_from_fen, extract},
-    net::{FloatNet, QuantNet},
+    features::{Features, board_from_fen, bucket, extract},
+    net::QuantNet,
 };
 use viriformat::{
     chess::{board::Board, piece::Colour},
@@ -81,11 +77,6 @@ fn load_quant(path: &str) -> QuantNet {
     QuantNet::from_bytes(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
-fn load_float(path: &str) -> FloatNet {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("cannot read {path}: {e}"));
-    FloatNet::from_raw(&bytes).unwrap_or_else(|e| panic!("{path}: {e}"))
-}
-
 fn stats(paths: &[String]) {
     let mut games = 0u64;
     let mut positions = 0u64;
@@ -93,7 +84,7 @@ fn stats(paths: &[String]) {
     let mut illegal = 0u64;
     let mut results = [0u64; 3];
     let mut piece_hist = [0u64; 33];
-    let mut bucket_hist = [0u64; 8];
+    let mut bucket_hist = [0u64; OUTPUT_BUCKETS];
     // |score| of kept positions, in 100cp bins, last bin open-ended.
     let mut score_hist = [0u64; 11];
     let mut sum_abs = 0f64;
@@ -127,7 +118,7 @@ fn stats(paths: &[String]) {
                     kept += 1;
                     let pieces = board.pieces.occupied().count() as usize;
                     piece_hist[pieces] += 1;
-                    bucket_hist[chimaera::arch::output_bucket(pieces as u32)] += 1;
+                    bucket_hist[bucket(&board_from_fen(&board.to_string()).unwrap())] += 1;
                     let abs = f64::from(score).abs();
                     sum_abs += abs;
                     score_hist[((abs / 100.0) as usize).min(10)] += 1;
@@ -268,7 +259,7 @@ fn join(values: &[i32]) -> String {
 }
 
 // One line per perspective, white first, so the output does not depend on the
-// side to move: "<fen> ; w kps=.. ten=.. pk=.. ; b kps=.. ten=.. pk=.."
+// side to move: "<fen> ; w kps=.. thr=.. pk=.. ; b kps=.. thr=.. pk=.."
 fn features() {
     for line in std::io::stdin().lock().lines() {
         let fen = line.unwrap();
@@ -281,12 +272,12 @@ fn features() {
         let black_to_move = fen.split_whitespace().nth(1) == Some("b");
         let (white, black) = if black_to_move { (ntm, stm) } else { (stm, ntm) };
         println!(
-            "{fen} ; w kps={} ten={} pk={} ; b kps={} ten={} pk={}",
+            "{fen} ; w kps={} thr={} pk={} ; b kps={} thr={} pk={}",
             join(&white.kps),
-            join(&white.ten),
+            join(&white.thr),
             join(&white.pk),
             join(&black.kps),
-            join(&black.ten),
+            join(&black.thr),
             join(&black.pk)
         );
     }
@@ -302,8 +293,9 @@ fn fens() -> Vec<String> {
     if lines.is_empty() { chimaera::PROBE_FENS.map(String::from).to_vec() } else { lines }
 }
 
-// "eval <cp> | out <raw> | bucket <b> | l1 <..> | <fen>": the same line the
-// engine prints for `nnue trace`, so the two outputs can be diffed directly.
+// "eval <cp> | out <raw> | bucket <b> | nnz <n> | l1 <..> | <fen>", with
+// "doubt <n>" after `out` when the network estimates it: the same line the engine
+// prints for `nnue trace`, so the two outputs can be diffed directly.
 fn eval(path: &str) {
     let net = load_quant(path);
     eprintln!("{path}: '{}', eval scale {}", net.name, net.eval_scale);
@@ -311,51 +303,15 @@ fn eval(path: &str) {
         let board = board_from_fen(&fen).unwrap_or_else(|e| panic!("bad FEN '{fen}': {e}"));
         let t = net.trace(&board);
         let nonzero = t.x.iter().filter(|&&v| v != 0).count();
-        println!("eval {} | out {} | bucket {} | nnz {} | l1 {} | {fen}", t.cp, t.out, t.bucket, nonzero, join(&t.l1));
+        let doubt = t.doubt.map(|v| format!("doubt {v} | ")).unwrap_or_default();
+        println!(
+            "eval {} | out {} | {doubt}bucket {} | nnz {nonzero} | l1 {} | {fen}",
+            t.cp,
+            t.out,
+            t.bucket,
+            join(&t.l1)
+        );
     }
-}
-
-fn eval_raw(path: &str, scale: f32) {
-    let net = load_float(path);
-    for fen in fens() {
-        let board = board_from_fen(&fen).unwrap_or_else(|e| panic!("bad FEN '{fen}': {e}"));
-        println!("probe {:9.2} cp | {fen}", net.evaluate(&board) * scale);
-    }
-}
-
-// Float versus integer evaluation over real positions. A slope away from 1 or
-// a non-zero mean error means a scale was folded wrongly on export; the spread
-// is the genuine cost of the integer weights.
-fn compare(raw: &str, nnue: &str, data: &str) {
-    let float = load_float(raw);
-    let quant = load_quant(nnue);
-    let scale = quant.eval_scale as f32;
-
-    let mut pairs: Vec<(f64, f64)> = Vec::new();
-    for_each_kept(&[data.to_string()], 20_000, |board, _, _| {
-        let board = board_from_fen(&board.to_string()).unwrap();
-        pairs.push((f64::from(float.evaluate(&board) * scale), f64::from(quant.evaluate(&board))));
-    });
-
-    let n = pairs.len() as f64;
-    let (mx, my) = (pairs.iter().map(|p| p.0).sum::<f64>() / n, pairs.iter().map(|p| p.1).sum::<f64>() / n);
-    let sxx = pairs.iter().map(|p| (p.0 - mx).powi(2)).sum::<f64>();
-    let sxy = pairs.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f64>();
-    let mut errors: Vec<f64> = pairs.iter().map(|p| p.1 - p.0).collect();
-    errors.sort_by(|a, b| a.abs().partial_cmp(&b.abs()).unwrap());
-    let rms = (errors.iter().map(|e| e * e).sum::<f64>() / n).sqrt();
-
-    println!("positions      {}", pairs.len());
-    println!("float spread   {:.1} cp (std dev)", (sxx / n).sqrt());
-    println!("slope          {:.4}   (integer = slope * float + offset)", sxy / sxx);
-    println!("mean error     {:+.2} cp", my - mx);
-    println!("rms error      {rms:.2} cp");
-    println!(
-        "|error| p50 / p95 / max   {:.1} / {:.1} / {:.1} cp",
-        errors[errors.len() / 2].abs(),
-        errors[errors.len() * 95 / 100].abs(),
-        errors[errors.len() - 1].abs()
-    );
 }
 
 /// The trainer's loss, computed with the integer network on held-out files: the
@@ -394,27 +350,6 @@ fn loss(nnue: &str, wdl_weight: f64, paths: &[String]) {
     println!("mean |eval - score|  {:.1} cp (both clamped to 2000)", abs_error / n);
 }
 
-/// Writes `<dir>/optimiser_state/weights.bin`, the file `train --resume <dir>`
-/// loads, from an exported network: labelled float arrays in bullet's format
-/// (name, newline, count as a little-endian u64, the floats).
-fn unquantise(net_path: &str, dir: &str) {
-    let mut bytes = Vec::new();
-    for (name, values) in load_quant(net_path).to_float_weights() {
-        let largest = values.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-        println!("{name:5} {:9} values, largest magnitude {largest:.4}", values.len());
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.push(b'\n');
-        bytes.extend_from_slice(&(values.len() as u64).to_le_bytes());
-        for value in values {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    let state = std::path::Path::new(dir).join("optimiser_state");
-    std::fs::create_dir_all(&state).expect("output directory");
-    std::fs::write(state.join("weights.bin"), bytes).expect("weights file");
-    println!("wrote {}", state.join("weights.bin").display());
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -424,18 +359,13 @@ fn main() {
         Some("fit-scale") if args.len() > 1 => fit_scale(&args[1..]),
         Some("features") => features(),
         Some("eval") if args.len() == 2 => eval(&args[1]),
-        Some("eval-raw") if args.len() == 3 => eval_raw(&args[1], args[2].parse().expect("scale")),
-        Some("compare") if args.len() == 4 => compare(&args[1], &args[2], &args[3]),
-        Some("unquantise") if args.len() == 3 => unquantise(&args[1], &args[2]),
         Some("loss") if args.len() > 3 => loss(&args[1], args[2].parse().expect("wdl"), &args[3..]),
         _ => {
             eprintln!(
                 "usage: inspect stats <file.vf>... | count <file.vf>... | dedup <out.vf> <file.vf>... \
                  | fit-scale <file.vf>... \
                  | features < fens \
-                 | eval <net.nnue> [< fens] | eval-raw <raw.bin> <scale> [< fens] \
-                 | compare <raw.bin> <net.nnue> <file.vf> | loss <net.nnue> <wdl> <file.vf>... \
-                 | unquantise <net.nnue> <dir>"
+                 | eval <net.nnue> [< fens] | loss <net.nnue> <wdl> <file.vf>..."
             );
             std::process::exit(2);
         }

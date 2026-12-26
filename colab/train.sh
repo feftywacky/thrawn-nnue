@@ -268,7 +268,7 @@ train_one() {
             continue
         fi
         failed=0
-        grep -v '^RAW \|^DONE \|^CHECKPOINT ' "$STAGE/status.txt" | tail -1 || true
+        grep -v '^WEIGHTS \|^DONE \|^CHECKPOINT ' "$STAGE/status.txt" | tail -1 || true
         if grep -q '^DONE ' "$STAGE/status.txt"; then break; fi
         checkpoint=$(awk '$1 == "CHECKPOINT" { print $2 }' "$STAGE/status.txt")
         if [ -n "$checkpoint" ] && [ "$checkpoint" != "$fetched" ]; then
@@ -288,8 +288,8 @@ train_one() {
 
     retry 3 vm_download 600 "$REMOTE/checkpoints/$name.nnue" "$OUT/$name.nnue" > /dev/null || return 1
     rm -f "$OUT/$name.partial.nnue"
-    retry 3 vm_download 600 "$(awk '$1 == "RAW" { print $2 }' "$STAGE/status.txt")" \
-        "$OUT/$name.raw.bin" > /dev/null \
+    retry 3 vm_download 600 "$(awk '$1 == "WEIGHTS" { print $2 }' "$STAGE/status.txt")" \
+        "$OUT/$name.weights.bin" > /dev/null \
         || echo "the float weights of $name did not download; the network did" >&2
     if [ "$HELD" -gt 0 ]; then
         # The network is already here: a lost connection now costs only this
@@ -308,7 +308,7 @@ for variant in ${VARIANTS[@]+"${VARIANTS[@]}"}; do
 done
 
 echo
-echo "networks are in $OUT (NAME.nnue to embed, NAME.raw.bin for 'inspect compare', NAME.loss.txt)"
+echo "networks are in $OUT (NAME.nnue to embed, NAME.weights.bin to train further, NAME.loss.txt)"
 if [ "$HELD" -gt 0 ]; then
     grep -H '^loss' "$OUT"/*.loss.txt 2> /dev/null | sed "s|$OUT/||; s|\.loss\.txt:| |" || true
 fi
