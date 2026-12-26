@@ -74,6 +74,9 @@ search is the same.
 | **v2-5b (200) against 50b (214)** | 1200 | **+6.4 +/- 9.2** |
 | v2-5b (200) against 10b (214) | 400 | +27.9 +/- 16.7 |
 | v2-5b (200) against Thrawn v3.3 with thrawn-nn-2 | 800 | +79.1 +/- 12.3 |
+| v2-5b (200) against 50b (214) at 32+0.32 s | 600 | +20.3 +/- 10.1 |
+| v2-5b (170) against v2-5b (200) | 800 | -3.5 +/- 9.6 |
+| v2-5b (235) against v2-5b (200) | 800 | -12.6 +/- 9.1 |
 | v2-1b (200) against version 1's design on the same data (200) | 400 | +45.4 +/- 16.8 |
 | v2-1b (200) against 50b (214) | 400 | -57.0 +/- 18.2 |
 | v2-1b (150) against 50b (214) | 400 | -71.3 +/- 17.2 |
