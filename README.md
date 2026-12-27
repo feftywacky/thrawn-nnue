@@ -13,6 +13,7 @@ Trainer and data tools for Chimaera, the NNUE of the chess engine
 | [`runpod/`](runpod/README.md) | training and search tuning on Runpod |
 | `scripts/` | `pgn_to_games.py` (PGN to datagen inputs), `blend_labels.sh` (mixes search scores with static evaluations) |
 | `book.epd` | opening positions for matches and verification |
+| `search.epd` | positions the engine evaluated in its search, for `inspect reorder` |
 
 ## Build
 
@@ -42,8 +43,11 @@ thrawn datagen selfplay out data/a.vf nodes 400 seconds 600 seed 1
 ./target/release/train --data data/a.vf,data/b.vf --name chimaera-new --scale K \
     --epochs 8 --positions N --batch-size 2048 --wdl 0.1
 
-# 5. Embed it in the engine.
-make -C ../thrawn NNUE_FILE=$PWD/checkpoints/chimaera-new.nnue
+# 5. Put units that are active together side by side: the same evaluations, faster.
+./target/release/inspect reorder checkpoints/chimaera-new.nnue chimaera-new.nnue < search.epd
+
+# 6. Embed it in the engine.
+make -C ../thrawn NNUE_FILE=$PWD/chimaera-new.nnue
 ```
 
 Batches of 2048 suit tens of millions of positions; the default of 16384 is

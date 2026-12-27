@@ -93,6 +93,44 @@ impl Reader<'_> {
     }
 }
 
+/// The network in `bytes` with its interchangeable units in another order: new
+/// unit `i` of each half of the accumulator is old unit `units[i]`, and new unit
+/// `i` of the encoder's hidden layer is old unit `hidden[i]`. Every sum has the
+/// same terms as before, so the evaluations are identical.
+pub fn reorder(bytes: &[u8], units: &[usize], hidden: &[usize]) -> Result<Vec<u8>, String> {
+    let variant = QuantNet::from_bytes(bytes)?.variant;
+    let both: Vec<usize> = units.iter().copied().chain(units.iter().map(|&i| i + HALF)).collect();
+    let threat = &both[..variant.threat_width];
+
+    let mut out = bytes.to_vec();
+    let mut at = HEADER_SIZE;
+    // Reorders the items of `size` bytes in each of `rows` rows from `at` on.
+    let mut permute = |at: usize, rows: usize, order: &[usize], size: usize| {
+        let end = at + rows * order.len() * size;
+        for row in out[at..end].chunks_exact_mut(order.len() * size) {
+            let old = row.to_vec();
+            for (item, &from) in row.chunks_exact_mut(size).zip(order) {
+                item.copy_from_slice(&old[from * size..][..size]);
+            }
+        }
+        end
+    };
+    at = permute(at, KPS_INPUTS, &both, 1);
+    at = permute(at, 1, &both, 2);
+    at = permute(at, THR_INPUTS, threat, 1);
+    at = permute(at, PK_INPUTS, hidden, 2);
+    at = permute(at, 1, hidden, 2);
+    permute(at, 1, hidden, HALF);
+    at = permute(at, PK_HIDDEN, units, 1);
+    at = permute(at, 1, units, 4);
+    at = permute(at, 1, &both, OUTPUT_BUCKETS * L1);
+    if variant.experts > 1 {
+        at += 4 * OUTPUT_BUCKETS * L1 + variant.experts * Tail::size(L2);
+        permute(at, 2, hidden, variant.experts);
+    }
+    Ok(out)
+}
+
 /// L1 activations to one output: `[crelu, square] (32) -> hidden -> 1`, per
 /// output bucket.
 struct Tail {
@@ -104,6 +142,11 @@ struct Tail {
 }
 
 impl Tail {
+    /// Bytes in the file.
+    const fn size(hidden: usize) -> usize {
+        OUTPUT_BUCKETS * (2 * L1 * hidden * 2 + hidden * 4 + hidden * 2 + 4)
+    }
+
     fn read(r: &mut Reader, hidden: usize) -> Result<Self, String> {
         Ok(Self {
             hidden,
@@ -158,6 +201,8 @@ pub struct Trace {
     pub bucket: usize,
     /// Pairwise outputs, side to move first.
     pub x: Vec<u8>,
+    /// Activations of the pawn encoder's hidden layer, side to move first.
+    pub hidden: Vec<u8>,
     pub l1: Vec<i32>,
     /// On the scale `OUT_ONE`, or `MIX_ONE` with several tails.
     pub out: i64,
@@ -229,6 +274,7 @@ impl QuantNet {
 
         let features = extract(board);
         let mut x = vec![0u8; ACC];
+        let mut activations = Vec::with_capacity(2 * PK_HIDDEN);
         let mut gates = self.mixer.as_ref().map(|mixer| mixer.bias.clone()).unwrap_or_default();
 
         for (p, f) in features.iter().enumerate() {
@@ -249,6 +295,7 @@ impl QuantNet {
             for (j, &h) in hidden.iter().enumerate() {
                 let h = h.clamp(0, 255);
                 let s = (h * h) >> 9;
+                activations.push(s as u8);
                 let col = &self.pk2w[j * HALF..][..HALF];
                 gate.iter_mut().zip(col).for_each(|(g, &w)| *g += s * i32::from(w));
                 if let Some(mixer) = &self.mixer {
@@ -292,6 +339,6 @@ impl QuantNet {
             let estimate = i64::from(tail.forward(b, &y)) * i64::from((1024.0 * DOUBT_RANGE) as i32) / OUT_ONE;
             estimate.clamp(0, 255) as i32
         });
-        Trace { bucket: b, x, l1, out, cp, doubt }
+        Trace { bucket: b, x, hidden: activations, l1, out, cp, doubt }
     }
 }

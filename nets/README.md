@@ -10,6 +10,10 @@
 `5b`, `50b` and `10b` are the billions of positions visited in training, `s200`
 is the [output scale](../docs/chimaera_spec.md#output-scale) in the header.
 
+The engine embeds `chimaera-v2-5b-s200.nnue` after `inspect reorder`, which makes
+it faster and leaves every evaluation the same. The file here is as exported, with
+the units in the order of the float weights.
+
 The engine and the trainer read format 2 only. Networks of format 1 need the
 engine up to commit `5bdf178` and this repository up to commit `aba54e1`. The
 float weights of `chimaera-v2-5b` (166 MB) are too large for this repository.

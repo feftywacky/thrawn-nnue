@@ -651,7 +651,7 @@ fn main() {
 mod tests {
     use super::*;
     use bullet_compiler::tensor::TValue;
-    use chimaera::net::QuantNet;
+    use chimaera::net::{QuantNet, reorder};
 
     /// The forward pass the trainer differentiates, run on the CPU, against the
     /// integer evaluation of the network it exports.
@@ -685,8 +685,13 @@ mod tests {
             assert!(weights.set(&name, TValue::F32((0..size).map(|_| uniform() * range + offset).collect())));
         }
 
-        let net = QuantNet::from_bytes(&weights.to_quantised_buffer(&saved_format(&config), true).unwrap()).unwrap();
+        let bytes = weights.to_quantised_buffer(&saved_format(&config), true).unwrap();
+        let net = QuantNet::from_bytes(&bytes).unwrap();
         assert_eq!((net.name.as_str(), net.variant), ("test", config.variant));
+
+        let reversed = |width: usize| (0..width).rev().collect::<Vec<_>>();
+        let reordered = reorder(&bytes, &reversed(HALF), &reversed(PK_HIDDEN)).unwrap();
+        let reordered = QuantNet::from_bytes(&reordered).unwrap();
 
         let device = DefaultDevice::new(0).unwrap();
         let pool = HostPool::new(device.clone());
@@ -708,7 +713,10 @@ mod tests {
         let (evals, estimates) = (output("output").unwrap(), output("doubt"));
         let mut spread = 0.0f32;
         for (i, fen) in chimaera::PROBE_FENS.iter().enumerate() {
-            let trace = net.trace(&Board::from_chessboard(&positions[i]));
+            let board = Board::from_chessboard(&positions[i]);
+            let trace = net.trace(&board);
+            let same = reordered.trace(&board);
+            assert_eq!((same.out, same.doubt), (trace.out, trace.doubt), "the order of the units matters in {fen}");
             let float = evals[i] * config.scale;
             println!("{float:9.2} {:6} | {:?} | {fen}", trace.cp, trace.doubt);
             assert!((float - trace.cp as f32).abs() < 2.5, "{float} against {} in {fen}", trace.cp);
